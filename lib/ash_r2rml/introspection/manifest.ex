@@ -109,6 +109,47 @@ defmodule AshR2RML.Introspection.Manifest do
     end
   end
 
+  @typedoc "GraphLaw capability surface summary carried alongside the Ash manifest."
+  @type graphlaw_surface :: %{
+          digests: %{
+            registry: String.t(),
+            surface: String.t(),
+            receipt_surface: String.t() | nil
+          },
+          limits: %{optional(atom()) => non_neg_integer()},
+          ops: [String.t()],
+          op_limits: %{optional(String.t()) => %{optional(atom()) => non_neg_integer()}}
+        }
+
+  @doc """
+  GraphLaw engine surface as plain data: `GraphlawEx.Capability.Registry` digests,
+  the global engine limits, the op names, and per-op limits from
+  `GraphlawEx.Introspection`.
+  """
+  @spec graphlaw_surface() :: graphlaw_surface()
+  def graphlaw_surface do
+    caps = GraphlawEx.Introspection.capabilities()
+
+    %{
+      digests: GraphlawEx.Capability.Registry.digests(),
+      limits: GraphlawEx.Capability.Registry.limits(),
+      ops: Enum.map(caps, & &1.name),
+      op_limits: Map.new(caps, &{&1.name, &1.limits})
+    }
+  end
+
+  @doc """
+  Like `generate/1`, returning the Ash manifest together with `graphlaw_surface/0`.
+  """
+  @spec generate_with_graphlaw(keyword()) ::
+          {:ok, %{ash: Ash.Info.Manifest.t(), graphlaw: graphlaw_surface()}}
+          | {:error, Refusal.t()}
+  def generate_with_graphlaw(opts) do
+    with {:ok, manifest} <- generate(opts) do
+      {:ok, %{ash: manifest, graphlaw: graphlaw_surface()}}
+    end
+  end
+
   @doc """
   Looks up a single resource's manifest entry by module, given an
   already-built `resource_lookup/0` map.

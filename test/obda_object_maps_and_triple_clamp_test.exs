@@ -92,13 +92,12 @@ defmodule AshR2RML.ObdaObjectMapsAndTripleClampTest do
 
     objects =
       graph
-      |> RDF.Graph.triples()
-      |> Enum.filter(fn {_s, p, _o} -> to_string(p) == @member end)
+      |> Enum.filter(fn {_s, p, _o} -> p == @member end)
       |> Enum.map(fn {_s, _p, o} -> o end)
 
     assert length(objects) == 50
-    assert Enum.all?(objects, &match?(%RDF.IRI{}, &1))
-    assert RDF.iri(@ex <> "org-o7") in objects
+    assert Enum.all?(objects, &match?({:iri, _}, &1))
+    assert {:iri, @ex <> "org-o7"} in objects
   end
 
   test "a literal-typed template object map is a typed refusal, not a silent literal" do
@@ -161,6 +160,6 @@ defmodule AshR2RML.ObdaObjectMapsAndTripleClampTest do
 
   test "a budget that fits never drops valid rows" do
     assert {:ok, graph} = InMemory.materialize(Item, mapping([]), domain: Dom, max_triples: 100)
-    assert RDF.Graph.triple_count(graph) == 100
+    assert MapSet.size(graph) == 100
   end
 end

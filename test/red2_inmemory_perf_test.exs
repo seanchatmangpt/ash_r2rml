@@ -5,7 +5,7 @@
 defmodule AshR2RML.Red2InmemoryPerfTest do
   @moduledoc """
   Bounded-work laws for the in-memory OBDA backend: reference joins and paginated
-  reads must scale to thousands of rows, and a query refused by `GraphQuery.plan/1`
+  reads must scale to thousands of rows, and a query refused at admission
   must refuse before any Ash read happens.
   """
 
@@ -154,7 +154,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
         value: "urn:uuid:#{prefix}-{key}",
         term_type: :iri
       },
-      class_iris: ["http://schema.org/Thing"],
+      class_iris: ["https://schema.org/Thing"],
       reference_object_maps: refs,
       identities: [],
       metadata: %{source: :red2_inmemory_perf_test}
@@ -185,7 +185,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
 
     ref = %ReferenceObjectMap{
       relationship: :parent,
-      predicate_iri: "http://schema.org/isPartOf",
+      predicate_iri: "https://schema.org/isPartOf",
       parent_resource: Parent,
       joins: [%JoinCondition{child: "fk", parent: "key"}]
     }
@@ -195,7 +195,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
       {Child, mapping(Child, "c", [ref])}
     ]
 
-    sparql = "SELECT ?c ?p WHERE { ?c <http://schema.org/isPartOf> ?p }"
+    sparql = "SELECT ?c ?p WHERE { ?c <https://schema.org/isPartOf> ?p }"
 
     {ms, {result, stats}} =
       timed(fn ->
@@ -223,7 +223,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
     seed(Paged, for(i <- 1..n, do: %{key: "k#{i}"}))
 
     specs = [{Paged, mapping(Paged, "pg")}]
-    sparql = "SELECT ?s WHERE { ?s a <http://schema.org/Thing> }"
+    sparql = "SELECT ?s WHERE { ?s a <https://schema.org/Thing> }"
 
     {ms, {result, stats}} =
       timed(fn ->
@@ -244,7 +244,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
     seed(Counted, [%{key: "a"}, %{key: "b"}])
     specs = [{Counted, mapping(Counted, "ct")}]
 
-    invalid = "SELECT ?s WHERE { GRAPH ?g { ?s a <http://schema.org/Thing> } } LIMIT 1"
+    invalid = "INSERT DATA { <urn:uuid:a> <urn:uuid:b> <urn:uuid:c> }"
 
     assert {{:error, refusal}, stats} =
              InMemory.query_with_stats(specs, invalid, domain: Domain)
@@ -254,7 +254,7 @@ defmodule AshR2RML.Red2InmemoryPerfTest do
     assert stats.rows_read == 0
 
     # Control: a valid query on the same resource does read through the counted action.
-    valid = "SELECT ?s WHERE { ?s a <http://schema.org/Thing> }"
+    valid = "SELECT ?s WHERE { ?s a <https://schema.org/Thing> }"
     assert {{:ok, observation}, _} = InMemory.query_with_stats(specs, valid, domain: Domain)
     assert length(observation.rows) == 2
     assert reads() > 0

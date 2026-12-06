@@ -7,21 +7,22 @@ defmodule AshR2RML.RefactorW16BooleanFalseTest do
 
   alias AshR2RML.SPARQL.Local
 
-  @s "http://schema.org/"
+  @s "https://schema.org/"
+  @xsd "http://www.w3.org/2001/XMLSchema#"
 
-  defp rows_for(value) do
-    graph = RDF.Graph.new([{RDF.iri(@s <> "a"), RDF.iri(@s <> "p"), value}])
+  defp rows_for(object) do
+    quads = [{{:iri, @s <> "a"}, {:iri, @s <> "p"}, object, nil}]
 
-    assert {:ok, observation} = Local.query(graph, "SELECT ?o WHERE { ?s ?p ?o }")
+    assert {:ok, observation} = Local.query(quads, "SELECT ?o WHERE { ?s ?p ?o }")
     Enum.map(observation.rows, & &1["o"])
   end
 
   test "xsd:boolean false stays the boolean false, not the string \"false\"" do
-    assert rows_for(RDF.XSD.Boolean.new(false)) == [false]
+    assert rows_for({:literal, "false", {:datatype, @xsd <> "boolean"}}) == [false]
   end
 
   test "xsd:boolean true and a zero integer keep their native values" do
-    assert rows_for(RDF.XSD.Boolean.new(true)) == [true]
-    assert rows_for(RDF.XSD.Integer.new(0)) == [0]
+    assert rows_for({:literal, "true", {:datatype, @xsd <> "boolean"}}) == [true]
+    assert rows_for({:literal, "0", {:datatype, @xsd <> "integer"}}) == [0]
   end
 end

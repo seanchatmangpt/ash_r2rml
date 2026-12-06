@@ -42,7 +42,7 @@ defmodule AshR2RML.OBDA.InMemoryCanonicalOrderTest do
     end
   end
 
-  @pred "http://schema.org/name"
+  @pred "https://schema.org/name"
   @string "http://www.w3.org/2001/XMLSchema#string"
   @names ["mango", "zebra", "apple", "kiwi", "banana"]
 
@@ -59,7 +59,7 @@ defmodule AshR2RML.OBDA.InMemoryCanonicalOrderTest do
           object_map: %ObjectMap{
             strategy: :column,
             value: "name",
-            datatype: %Datatype{ash_type: Ash.Type.String, rdf_datatype: @string}
+            datatype: %Datatype{ash_type: :string, rdf_datatype: @string}
           }
         }
       ],

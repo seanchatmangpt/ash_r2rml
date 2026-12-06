@@ -9,11 +9,11 @@ defmodule AshR2RML.OBDA.InMemory do
   A SQL-rewriting engine has no analogue for `Ash.DataLayer.Ets` (no SQL surface at all)
   and would bypass Ash policies, field redaction and tenant scoping. Instead this module
   takes the honest path: it **materializes** the real rows of one or more Ash
-  resources -- via a real `Ash.read/2` on an `Ash.Query.for_read/4` query, with no data-layer gate of its own -- into a
-  real `RDF.Graph` using the canonical mapping IR (`AshR2RML.Mapping.Resource`, the
-  same IR the R2RML renderer consumes), then executes the query with the
-  already-existing `AshR2RML.SPARQL.Local` engine (`SPARQL.ex`, full SPARQL
-  algebra) against that graph. No hand-rolled query language, no partial BGP
+  resources -- via a real `Ash.read/2` on an `Ash.Query.for_read/4` query, with no data-layer gate of its own -- into
+  plain quad tuples (`{subject, predicate, object, graph}`, see `AshR2RML.NQuads`) using the
+  canonical mapping IR (`AshR2RML.Mapping.Resource`, the same IR the R2RML renderer
+  consumes), then executes the query with the GraphLaw engine (`AshR2RML.SPARQL.Local`)
+  against those quads, serialized as N-Quads. No hand-rolled query language, no partial BGP
   matcher standing in for SPARQL.
 
   Before any read result reaches graph construction, each mapping is passed through
@@ -70,25 +70,36 @@ defmodule AshR2RML.OBDA.InMemory do
 
   ## Named graphs (`rr:graphMap`)
 
-  Materialization produces quads. `materialize_dataset/2` returns the `RDF.Dataset`
+  Materialization produces quads. `materialize_dataset/2` returns the quad list
   (`{s, p, o, g}`; `g == nil` is the default graph) with each triple placed in the graphs its
   resource, subject, predicate-object, object and reference graph maps resolve to for the row.
-  `materialize/3` and `materialize_many/2` return the union of all graphs as one
-  `RDF.Graph`, and a query without `GRAPH` runs against that union (union default graph).
-  `GRAPH <iri> { ... }` and `GRAPH ?g { ... }` are evaluated against the named graphs (see
-  `AshR2RML.OBDA.InMemory.GraphQuery` for the supported shapes; others are typed refusals).
-  Because rows are read through `Ash.read/2` with the caller's `:actor`/`:tenant`, graph
-  content is already scoped to what that actor/tenant may see.
+  `materialize/3` and `materialize_many/2` return the union of all graphs as a `MapSet` of
+  native `{subject_iri, predicate_iri, object_term}` triples (the `AshR2RML.Delta` graph shape).
+
+  The engine's default graph is not the union of its named graphs, so `materialize_quads/2`
+  (and `engine_quads/1`) emit every placed triple into the default graph (`g == nil`) and
+  additionally into each named graph. A query without `GRAPH` therefore sees the union;
+  `GRAPH <iri> { ... }` and `GRAPH ?g { ... }` read the named copies, evaluated by the engine.
+  A triple whose graph maps all fail to resolve for a row is dropped entirely, never demoted
+  into the default graph. Because rows are read through `Ash.read/2` with the caller's
+  `:actor`/`:tenant`, graph content is already scoped to what that actor/tenant may see.
   """
 
   alias AshR2RML.Mapping.{ObjectMap, PredicateObjectMap, ReferenceObjectMap, Resource, SubjectMap}
   alias AshR2RML.Refusal
   alias AshR2RML.Security
+  alias AshR2RML.Security.SpecCheck
   alias AshR2RML.Mapping.GraphMap
   alias AshR2RML.OBDA.InMemory.IriTemplate
-  alias AshR2RML.SPARQL.{Local, Observation, Query, Result}
+  alias AshR2RML.SPARQL.{Local, Observation, Query}
 
   @type spec :: {ash_resource :: module(), mapping_resource :: Resource.t()}
+
+  @typedoc "A quad `{subject, predicate, object, graph}` of `AshR2RML.NQuads` terms; `nil` graph is the default graph."
+  @type quad :: AshR2RML.NQuads.quad()
+
+  @typedoc "Union graph: native triples, the shape `AshR2RML.Delta` consumes."
+  @type graph :: MapSet.t(AshR2RML.Delta.triple())
 
   # A read failing with a real Ash Forbidden/TenantRequired keeps its typed `%AshR2RML.Error{}`
   # (see `AshR2RML.OBDA.classify/1`); every other refusal is an `%AshR2RML.Refusal{}`.
@@ -99,7 +110,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
   @doc """
   Materializes real rows read from `ash_resource` (via a real Ash read action)
-  into an `RDF.Graph` shaped by `mapping_resource`.
+  into the union graph (a `MapSet` of native triples) shaped by `mapping_resource`.
 
   `opts` supplies the read's `:actor`, `:tenant`, `:authorize?`, `:context` and `:domain`
   (taken into `Ash.Query.for_read/4`; `:action` selects the read action, default the
@@ -111,13 +122,13 @@ defmodule AshR2RML.OBDA.InMemory do
   unchanged (this function delegates to it).
   """
   @spec materialize(module(), Resource.t(), keyword()) ::
-          {:ok, RDF.Graph.t()} | {:ok, %{graph: RDF.Graph.t(), delta: AshR2RML.Delta.t()}} | {:error, failure()}
+          {:ok, graph()} | {:ok, %{graph: graph(), delta: AshR2RML.Delta.t()}} | {:error, failure()}
   def materialize(ash_resource, %Resource{} = mapping_resource, opts \\ []) when is_atom(ash_resource) do
     materialize_many([{ash_resource, mapping_resource}], opts)
   end
 
   @doc """
-  Materializes several resources into one shared `RDF.Graph`, including relationship
+  Materializes several resources into one shared union graph, including relationship
   triples for any `reference_object_maps` whose `parent_resource` is also present in
   `specs` -- this is what lets one SPARQL query join across resources.
 
@@ -126,14 +137,14 @@ defmodule AshR2RML.OBDA.InMemory do
   options per resource by reading each resource's rows yourself and preferring
   `query/4`'s single-resource form instead if that's needed.
 
-  Pass `previous_graph: %RDF.Graph{}` to also get the differential projection: the
+  Pass `previous_graph:` (a list or `MapSet` of native triples) to also get the differential projection: the
   return becomes `{:ok, %{graph: graph, delta: AshR2RML.Delta.t()}}` where `delta`
   is `AshR2RML.Delta.diff/2` between `previous_graph` (old) and the freshly
   materialized graph (new) -- including its `root_digest`. Without the option the
   return is the historical `{:ok, graph}` unchanged.
   """
   @spec materialize_many([spec()], keyword()) ::
-          {:ok, RDF.Graph.t()} | {:ok, %{graph: RDF.Graph.t(), delta: AshR2RML.Delta.t()}} | {:error, failure()}
+          {:ok, graph()} | {:ok, %{graph: graph(), delta: AshR2RML.Delta.t()}} | {:error, failure()}
   def materialize_many(specs, opts \\ []) when is_list(specs) do
     {result, _stats} = materialize_many_with_stats(specs, opts)
     result
@@ -158,7 +169,7 @@ defmodule AshR2RML.OBDA.InMemory do
         {{:ok, dataset}, nil} ->
           {:ok, union_graph(dataset)}
 
-        {{:ok, dataset}, %RDF.Graph{} = old_graph} ->
+        {{:ok, dataset}, old_graph} when is_list(old_graph) or is_struct(old_graph) ->
           graph = union_graph(dataset)
 
           case AshR2RML.Delta.diff(old_graph, graph) do
@@ -174,7 +185,7 @@ defmodule AshR2RML.OBDA.InMemory do
   end
 
   @doc """
-  Materializes several resources into one `RDF.Dataset` of quads `{s, p, o, g}`.
+  Materializes several resources into a sorted, de-duplicated list of quads `{s, p, o, g}`.
 
   `rr:graphMap`/`rr:graph` placement is enforced here: a triple lands in every named
   graph its resource-, subject-, predicate-object- and object-level graph maps resolve to
@@ -185,26 +196,93 @@ defmodule AshR2RML.OBDA.InMemory do
   filtered by Ash policies and tenancy. Same options as `materialize_many/2`
   (`:previous_graph` is ignored).
   """
-  @spec materialize_dataset([spec()], keyword()) :: {:ok, RDF.Dataset.t()} | {:error, failure()}
+  @spec materialize_dataset([spec()], keyword()) :: {:ok, [quad()]} | {:error, failure()}
   def materialize_dataset(specs, opts \\ []) when is_list(specs) do
     {result, _stats} = materialize_dataset_with_stats(specs, opts)
-    result
+    sorted_dataset(result)
   end
 
-  defp union_graph(%RDF.Dataset{} = dataset) do
+  @doc """
+  Materializes `specs` into the quads the GraphLaw engine queries: every placed triple in the
+  default graph (`g == nil`) and, when its graph maps resolve, additionally in each named
+  graph. Same options and refusals as `materialize_many/2`.
+  """
+  @spec materialize_quads([spec()], keyword()) :: {:ok, [quad()]} | {:error, failure()}
+  def materialize_quads(specs, opts \\ []) when is_list(specs) do
+    {result, _stats} = materialize_dataset_with_stats(specs, opts)
+
+    case result do
+      {:ok, dataset} -> {:ok, engine_quads(dataset)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Lifts a materialized dataset into engine quads: each `{s, p, o, g}` is emitted into the
+  default graph and, when `g` is a named graph, into `g` as well. Sorted and de-duplicated.
+
+  ## Examples
+
+      iex> quad = {{:iri, "urn:uuid:a"}, {:iri, "urn:uuid:p"}, {:literal, "x"}, {:iri, "urn:uuid:g"}}
+      iex> AshR2RML.OBDA.InMemory.engine_quads([quad]) |> length()
+      2
+  """
+  @spec engine_quads(Enumerable.t()) :: [quad()]
+  def engine_quads(dataset) do
     dataset
-    |> RDF.Dataset.graphs()
-    |> Enum.reduce(RDF.Graph.new(), fn graph, acc -> RDF.Graph.add(acc, %{graph | name: nil}) end)
+    |> Enum.flat_map(fn
+      {s, p, o, nil} -> [{s, p, o, nil}]
+      {s, p, o, g} -> [{s, p, o, nil}, {s, p, o, g}]
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp sorted_dataset({:ok, dataset}), do: {:ok, dataset |> Enum.to_list() |> Enum.sort()}
+  defp sorted_dataset({:error, _} = error), do: error
+
+  # Union over all graphs: native `{subject_iri, predicate_iri, object_term}` triples.
+  defp union_graph(dataset) do
+    MapSet.new(dataset, fn {{:iri, s}, {:iri, p}, o, _g} -> {s, p, o} end)
+  end
+
+  @engines [:in_memory_ets]
+
+  @doc """
+  Validates the `:engine` option (default `:in_memory_ets`; the only admitted value today).
+  Anything else is a typed `:REFUSED_INVALID_OPTION` refusal, returned before any read.
+  """
+  @spec validate_engine(keyword()) :: :ok | {:error, AshR2RML.Error.t()}
+  def validate_engine(opts) when is_list(opts) do
+    case Keyword.get(opts, :engine, :in_memory_ets) do
+      engine when engine in @engines ->
+        :ok
+
+      bad ->
+        {:error,
+         AshR2RML.Error.new(:REFUSED_INVALID_OPTION,
+           message: "in-memory :engine must be one of #{inspect(@engines)}",
+           details: %{option: :engine, value: inspect(bad), allowed: @engines}
+         )}
+    end
   end
 
   defp materialize_dataset_with_stats(specs, opts) do
-    allow_sensitive? = Keyword.get(opts, :allow_sensitive, false)
-    max_triples = Keyword.get(opts, :max_triples, @default_max_triples)
+    case validate_engine(opts) do
+      :ok -> do_materialize_dataset_with_stats(specs, Keyword.delete(opts, :engine))
+      {:error, _} = error -> {error, %{rows_read: 0, triples_emitted: 0}}
+    end
+  end
+
+  defp do_materialize_dataset_with_stats(specs, opts) do
+    # Fail-closed: only the literal `true` opts in; any other value is treated as `false`.
+    allow_sensitive? = Keyword.get(opts, :allow_sensitive, false) === true
+    max_triples = Keyword.get(opts, :max_triples) || @default_max_triples
 
     read_opts =
       opts
       |> Keyword.drop([:allow_sensitive, :previous_graph, :max_triples])
-      |> Keyword.put_new(:max_rows, @default_max_rows)
+      |> Keyword.put(:max_rows, Keyword.get(opts, :max_rows) || @default_max_rows)
       |> Keyword.put(:pushdown_ok, true)
       |> Keyword.put(:pushdown_parents, referenced_parents(specs))
 
@@ -236,35 +314,55 @@ defmodule AshR2RML.OBDA.InMemory do
   end
 
   defp read_admitted(admitted_specs, read_opts, allow_sensitive?, max_triples) do
+    case check_all_specs_sensitive(admitted_specs, allow_sensitive?) do
+      {:error, refusal} ->
+        {{:error, refusal}, %{rows_read: 0, triples_emitted: 0}}
+
+      :ok ->
+        do_read_admitted(admitted_specs, read_opts, allow_sensitive?, max_triples)
+    end
+  end
+
+  defp check_all_specs_sensitive(admitted_specs, allow_sensitive?) do
+    allow_sensitive? = allow_sensitive? === true
+
+    Enum.find_value(admitted_specs, :ok, fn {ash_resource, mapping_resource} ->
+      case SpecCheck.check_spec_sensitive([], mapping_resource, ash_resource, allow_sensitive?) do
+        :ok -> nil
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  defp do_read_admitted(admitted_specs, read_opts, allow_sensitive?, max_triples) do
     mapping_index = Map.new(admitted_specs)
 
     {first_result, stats, pending} =
       Enum.reduce_while(
         admitted_specs,
-        {{:ok, RDF.Dataset.new()}, %{rows_read: 0, triples_emitted: 0}, []},
+        {{:ok, MapSet.new()}, %{rows_read: 0, triples_emitted: 0}, []},
         fn {ash_resource, mapping_resource}, {{:ok, graph_acc}, stats, pending} ->
           budget_opts = Keyword.put(read_opts, :triple_budget, max_triples - stats.triples_emitted)
 
-          case rows_for(ash_resource, mapping_resource, budget_opts) do
-            {:ok, rows} ->
-              case add_rows(
-                     rows,
-                     graph_acc,
-                     stats.triples_emitted,
-                     max_triples,
-                     ash_resource,
-                     mapping_resource,
-                     allow_sensitive?
-                   ) do
-                {:ok, graph, emitted, n} ->
-                  pending = [{ash_resource, mapping_resource, rows} | pending]
-                  stats = %{stats | rows_read: stats.rows_read + n, triples_emitted: emitted}
-                  {:cont, {{:ok, graph}, stats, pending}}
-
-                {:error, refusal, emitted, n} ->
-                  stats = %{stats | rows_read: stats.rows_read + n, triples_emitted: emitted}
-                  {:halt, {{:error, refusal}, stats, pending}}
-              end
+          with :ok <- SpecCheck.check_spec_sensitive([], mapping_resource, ash_resource, allow_sensitive?),
+               {:ok, rows} <- rows_for(ash_resource, mapping_resource, budget_opts),
+               {:ok, graph, emitted, n} <-
+                 add_rows(
+                   rows,
+                   graph_acc,
+                   stats.triples_emitted,
+                   max_triples,
+                   ash_resource,
+                   mapping_resource,
+                   allow_sensitive?
+                 ) do
+            pending = [{ash_resource, mapping_resource, rows} | pending]
+            stats = %{stats | rows_read: stats.rows_read + n, triples_emitted: emitted}
+            {:cont, {{:ok, graph}, stats, pending}}
+          else
+            {:error, refusal, emitted, n} ->
+              stats = %{stats | rows_read: stats.rows_read + n, triples_emitted: emitted}
+              {:halt, {{:error, refusal}, stats, pending}}
 
             {:error, refusal} ->
               {:halt, {{:error, refusal}, stats, pending}}
@@ -291,9 +389,9 @@ defmodule AshR2RML.OBDA.InMemory do
   end
 
   @doc """
-  Materializes `ash_resource`/`mapping_resource` and executes `sparql` against the
-  resulting real RDF graph, returning an `Observation` shaped identically to the
-  observations `AshR2RML.SPARQL.Local` already produces.
+  Materializes `ash_resource`/`mapping_resource` into quads and executes `sparql` against
+  them through the GraphLaw engine, returning the `Observation` `AshR2RML.SPARQL.Local`
+  produces (strategy `:graphlaw`).
   """
   @spec query(module(), Resource.t(), String.t(), keyword()) ::
           {:ok, Observation.t()} | {:error, failure()}
@@ -325,156 +423,39 @@ defmodule AshR2RML.OBDA.InMemory do
           {{:ok, Observation.t()} | {:error, failure()},
            %{rows_read: non_neg_integer(), triples_emitted: non_neg_integer()}}
   def query_with_stats(specs, sparql, read_opts \\ []) when is_list(specs) and is_binary(sparql) do
-    # The query shape is planned first: a refused shape must not trigger any Ash read.
-    case AshR2RML.OBDA.InMemory.GraphQuery.plan(sparql) do
-      {:error, message, evidence} ->
-        refusal = Refusal.new(:REFUSED_UNSUPPORTED_SPARQL_FEATURE, :graph_pattern, message, evidence)
+    # Admission comes first: an inadmissible query must not trigger any Ash read.
+    case Query.admit(sparql) do
+      {:error, refusal} ->
         {{:error, refusal}, %{rows_read: 0, triples_emitted: 0}}
 
-      planned ->
-        execute_planned(planned, specs, sparql, read_opts)
+      {:ok, admitted} ->
+        execute_admitted(admitted, specs, read_opts)
     end
   end
 
-  defp execute_planned(planned, specs, sparql, read_opts) do
+  defp execute_admitted(admitted, specs, read_opts) do
     case materialize_dataset_with_stats(specs, read_opts) do
-      {{:ok, %RDF.Dataset{} = dataset}, stats} ->
-        case planned do
-          :none ->
-            query_with_stats_graph(union_graph(dataset), sparql, stats, local_opts(read_opts))
-
-          {:ok, plan} ->
-            query_graph_plan(dataset, plan, sparql, stats, local_opts(read_opts))
-        end
+      {{:ok, dataset}, stats} ->
+        query_with_stats_quads(engine_quads(dataset), admitted, stats, local_opts(read_opts))
 
       {{:error, _} = error, stats} ->
         {error, stats}
     end
   end
 
-  # `GRAPH <iri> { P }`: one execution against that named graph (empty graph when absent).
-  defp query_graph_plan(dataset, %{kind: :iri, iri: iri, rewritten: rewritten}, sparql, stats, local_opts) do
-    graph = RDF.Dataset.graph(dataset, iri) || RDF.Graph.new()
-
-    case query_with_stats_graph(graph, rewritten, stats, local_opts) do
-      {{:ok, observation}, stats} -> {{:ok, reidentify(observation, sparql, :graph_iri)}, stats}
-      other -> other
-    end
-  end
-
-  # `GRAPH ?g { P }`: P is evaluated per named graph with `BIND(<g> AS ?g)` and the
-  # per-graph observations are merged.
-  defp query_graph_plan(dataset, %{kind: :var, rewrite: rewrite}, sparql, stats, local_opts) do
-    names = dataset |> RDF.Dataset.graph_names() |> Enum.reject(&is_nil/1) |> Enum.sort_by(&to_string/1)
-
-    max_rows = Keyword.get(local_opts, :max_rows)
-
-    results =
-      Enum.reduce_while(names, {:ok, [], 0}, fn name, {:ok, acc, count} ->
-        graph = RDF.Dataset.graph(dataset, name)
-
-        case query_with_stats_graph(graph, rewrite.(to_string(name)), stats, local_opts) do
-          {{:ok, observation}, _stats} ->
-            count = count + length(observation.rows)
-
-            if is_integer(max_rows) and count > max_rows do
-              {:halt, merged_limit_refusal(max_rows)}
-            else
-              {:cont, {:ok, [observation | acc], count}}
-            end
-
-          {{:error, _} = error, _stats} ->
-            {:halt, error}
-        end
-      end)
-
-    case results do
-      {:ok, observations, _count} ->
-        merged = merge_observations(Enum.reverse(observations), sparql)
-        {bound_merged(merged, local_opts), stats}
-
-      {:error, _} = error ->
-        {error, stats}
-    end
-  end
-
-  # Per-graph executions are each bounded; the merged `GRAPH ?g` solution set is bounded too.
-  defp bound_merged(%Observation{rows: rows} = observation, local_opts) do
-    max_rows = Keyword.get(local_opts, :max_rows)
-
-    if is_integer(max_rows) and length(rows) > max_rows do
-      merged_limit_refusal(max_rows)
-    else
-      {:ok, observation}
-    end
-  end
-
-  defp merged_limit_refusal(max_rows) do
-    {:error,
-     Refusal.new(
-       :REFUSED_RESULT_LIMIT_EXCEEDED,
-       :graph_var,
-       "merged GRAPH ?g solutions exceed max_rows (#{max_rows}); refusing to return them",
-       %{limit: max_rows}
-     )}
-  end
-
-  defp reidentify(%Observation{} = observation, sparql, kind) do
-    %{
-      observation
-      | query_sha256: :crypto.hash(:sha256, sparql) |> Base.encode16(case: :lower),
-        metadata: Map.put(observation.metadata, :graph_pattern, kind)
-    }
-  end
-
-  # No named graph exists: `GRAPH ?g { P }` has no solutions (ASK is false).
-  defp merge_observations([], sparql) do
-    {:ok, admitted} = Query.admit(sparql)
-
-    {kind, rows} =
-      case admitted.form do
-        :ask -> {:boolean, [%{"ask" => false}]}
-        :select -> {:bindings, []}
-        _ -> {:rdf, []}
-      end
-
-    %Observation{
-      strategy: :local_rdf,
-      query_sha256: admitted.sha256,
-      query_form: admitted.form,
-      status: :PARTIAL_ALIVE,
-      standing: :observed_local_rdf_execution,
-      evidence_kind: :in_memory_execution,
-      result_kind: kind,
-      result_sha256: Result.hash_rows(rows),
-      rows: rows,
-      metadata: %{engine: :in_memory_ets}
-    }
-    |> reidentify(sparql, :graph_var)
-  end
-
-  defp merge_observations([first | _] = observations, sparql) do
-    rows =
-      case first.result_kind do
-        :boolean -> [%{"ask" => Enum.any?(observations, fn o -> Enum.any?(o.rows, & &1["ask"]) end)}]
-        :rdf -> observations |> Enum.flat_map(& &1.rows) |> Enum.uniq()
-        _ -> Enum.flat_map(observations, & &1.rows)
-      end
-
-    merged = %{first | rows: rows, result_sha256: Result.hash_rows(rows)}
-    merged |> canonical_order(sparql) |> reidentify(sparql, :graph_var)
-  end
-
-  # The same `:max_rows` bound the OBDA envelope hands `Local.query/3`, for every graph execution.
+  # The same `:max_rows` bound the OBDA envelope hands `Local.query/3`, plus engine options.
   defp local_opts(read_opts) do
-    [max_rows: Keyword.get(read_opts, :max_rows) || @default_max_rows]
+    read_opts
+    |> Keyword.take([:timeout_ms, :graphlaw_opts])
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Keyword.put(:max_rows, Keyword.get(read_opts, :max_rows) || @default_max_rows)
   end
 
-  defp query_with_stats_graph(graph, sparql, stats, local_opts) do
-    case Local.query(graph, sparql, local_opts) do
+  defp query_with_stats_quads(quads, %Query{source: sparql} = admitted, stats, local_opts) do
+    case Local.query(quads, admitted, local_opts) do
       {:ok, observation} ->
         observation = canonical_order(observation, sparql)
-        {{:ok, %{observation | metadata: Map.put(observation.metadata, :engine, :in_memory_ets)}}, stats}
+        {{:ok, %{observation | metadata: Map.put(observation.metadata, :backend, :in_memory_ets)}}, stats}
 
       {:error, _} = error ->
         {error, stats}
@@ -484,7 +465,7 @@ defmodule AshR2RML.OBDA.InMemory do
   # PRD PR-06: without ORDER BY, SELECT row order is unspecified; sort canonically so output
   # is independent of data-layer scan order. With ORDER BY the engine's order is preserved.
   defp canonical_order(%Observation{result_kind: :bindings, rows: rows} = observation, sparql) do
-    if Regex.match?(~r/\bORDER\s+BY\b/i, sparql) do
+    if AshR2RML.OBDA.order_by?(sparql) do
       observation
     else
       %{observation | rows: Enum.sort_by(rows, fn row -> row |> Enum.to_list() |> Enum.sort() end)}
@@ -547,33 +528,12 @@ defmodule AshR2RML.OBDA.InMemory do
   # IRI is skipped, so neither can be counted as guaranteed output.
   defp graph_dependent?(%Resource{} = mapping), do: AshR2RML.Security.all_graph_maps(mapping) != []
 
-  # Object-template placeholders must be real attributes: a calculation (e.g. an AshCloak
-  # decrypt-by-default calculation) would otherwise leak through an IRI without any sensitivity check.
-  defp check_object_template_fields(template, ash_resource) do
-    fields = template_fields(template)
-    attribute_names = ash_resource |> Ash.Resource.Info.attributes() |> MapSet.new(&Atom.to_string(&1.name))
-
-    case Enum.reject(fields, &MapSet.member?(attribute_names, &1)) do
-      [] ->
-        :ok
-
-      non_attributes ->
-        {:error,
-         Refusal.new(
-           :REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION,
-           ash_resource,
-           "object template references non-attribute fields #{inspect(non_attributes)}; only real attributes may appear in IRI templates",
-           %{fields: non_attributes, template: template}
-         )}
-    end
-  end
-
-  defp template_fields(template) do
-    ~r/\{([^}]+)\}/ |> Regex.scan(template, capture: :all_but_first) |> List.flatten()
-  end
+  # Spec-sensitivity checks moved verbatim to `AshR2RML.Security.SpecCheck` (public,
+  # oracle-free, host-I/O-free) so the Popcorn-profile build can call the same law;
+  # this module delegates to it.
 
   defp template_attrs_non_nil?(ash_resource, template) do
-    fields = template_fields(template)
+    fields = SpecCheck.template_fields(template)
 
     fields != [] and
       Enum.all?(fields, fn field ->
@@ -610,31 +570,6 @@ defmodule AshR2RML.OBDA.InMemory do
   end
 
   defp pushdown_keys(_mapping, _read_opts), do: nil
-
-  # SPARQL filter/sort/limit lowered by `AshR2RML.QueryBuilder` for the ROOT resource. The built
-  # query's filter, sort and (already bounded) limit/offset are layered onto the caller's own
-  # `for_read` query, so `actor`, `tenant`, `authorize?` and policies stay exactly as supplied.
-  defp apply_query_pushdown(query, ash_resource, read_opts) do
-    with %{resource: ^ash_resource, mapping: %Resource{} = mapping, plan: plan} <- read_opts[:query_pushdown],
-         {:ok, %Ash.Query{} = built} <-
-           AshR2RML.QueryBuilder.pushdown_query(ash_resource, mapping, plan,
-             actor: read_opts[:actor],
-             tenant: read_opts[:tenant],
-             max_rows: Keyword.get(read_opts, :max_rows, @default_max_rows),
-             row_cap: read_opts[:row_cap]
-           ) do
-      pushed =
-        query
-        |> then(fn q -> if built.filter, do: Ash.Query.do_filter(q, built.filter), else: q end)
-        |> then(fn q -> if built.sort == [], do: q, else: Ash.Query.sort(q, built.sort) end)
-        |> then(fn q -> if built.offset > 0, do: Ash.Query.offset(q, built.offset), else: q end)
-        |> Ash.Query.limit(built.limit)
-
-      if pushed.valid?, do: {:ok, pushed}, else: :none
-    else
-      _ -> :none
-    end
-  end
 
   defp apply_pushdown(query, nil), do: query
 
@@ -712,15 +647,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
     limit = if clamp?, do: triple_cap, else: max_rows + 1
 
-    query =
-      case apply_query_pushdown(query, ash_resource, Keyword.put(read_opts, :row_cap, triple_cap)) do
-        {:ok, pushed} ->
-          # QueryBuilder already bounded the read (`min(plan.limit, max_rows + 1, row_cap)`).
-          if pushed.limit, do: pushed, else: Ash.Query.limit(pushed, limit)
-
-        :none ->
-          query |> apply_pushdown(read_opts[:pushdown]) |> Ash.Query.limit(limit)
-      end
+    query = query |> apply_pushdown(read_opts[:pushdown]) |> Ash.Query.limit(limit)
 
     ash_opts = Keyword.take(read_opts, [:actor, :tenant, :authorize?, :domain])
 
@@ -792,8 +719,7 @@ defmodule AshR2RML.OBDA.InMemory do
          details: %{
            action: read_opts[:action],
            error_class: inspect(exception.__struct__),
-           message: failure_message(exception),
-           stacktrace: Exception.format_stacktrace(__STACKTRACE__)
+           message: failure_message(exception)
          }
        )}
   end
@@ -898,9 +824,9 @@ defmodule AshR2RML.OBDA.InMemory do
          mapping_resource,
          allow_sensitive?
        ) do
-    # Sensitivity/schema checks depend only on the spec, so they run once per spec (and only
-    # when there is at least one row, as before), not once per row.
-    case check_spec_sensitive(rows, mapping_resource, ash_resource, allow_sensitive?) do
+    # Sensitivity/schema checks depend only on the spec, so they run once per spec
+    # regardless of row count, not once per row.
+    case SpecCheck.check_spec_sensitive(rows, mapping_resource, ash_resource, allow_sensitive?) do
       :ok ->
         add_checked_rows(
           rows,
@@ -917,15 +843,6 @@ defmodule AshR2RML.OBDA.InMemory do
     end
   end
 
-  defp check_spec_sensitive([], _mapping_resource, _ash_resource, _allow_sensitive?), do: :ok
-
-  defp check_spec_sensitive(_rows, %Resource{} = mapping_resource, ash_resource, allow_sensitive?) do
-    with :ok <- check_subject_sensitive(mapping_resource.subject_map, ash_resource, allow_sensitive?),
-         :ok <- check_joins_sensitive(mapping_resource.reference_object_maps, ash_resource, allow_sensitive?) do
-      check_graphs_sensitive(mapping_resource, ash_resource, allow_sensitive?)
-    end
-  end
-
   defp add_checked_rows(
          rows,
          graph_acc,
@@ -937,9 +854,9 @@ defmodule AshR2RML.OBDA.InMemory do
        ) do
     rows
     |> Enum.reduce_while({:ok, graph_acc, emitted0, 0}, fn row, {:ok, acc, emitted, n} ->
-      case add_row(RDF.Dataset.new(), row, ash_resource, mapping_resource, allow_sensitive?) do
+      case add_row(MapSet.new(), row, ash_resource, mapping_resource, allow_sensitive?) do
         {:ok, row_graph} ->
-          emitted = emitted + RDF.Dataset.statement_count(row_graph)
+          emitted = emitted + MapSet.size(row_graph)
 
           if emitted > max_triples do
             {:halt,
@@ -951,7 +868,7 @@ defmodule AshR2RML.OBDA.InMemory do
                 %{resource: ash_resource, limit: max_triples}
               ), emitted, n + 1}}
           else
-            {:cont, {:ok, RDF.Dataset.add(acc, row_graph), emitted, n + 1}}
+            {:cont, {:ok, MapSet.union(acc, row_graph), emitted, n + 1}}
           end
 
         {:error, refusal} ->
@@ -1012,9 +929,9 @@ defmodule AshR2RML.OBDA.InMemory do
           {:cont, {:cont, {{:ok, graph}, stats}}}
 
         subject ->
-          case add_reference_triples(RDF.Dataset.new(), subject, row, refs, {mapping, mapping_index, indexes}) do
+          case add_reference_triples(MapSet.new(), subject, row, refs, {mapping, mapping_index, indexes}) do
             {:ok, ref_graph} ->
-              emitted = stats.triples_emitted + RDF.Dataset.statement_count(ref_graph)
+              emitted = stats.triples_emitted + MapSet.size(ref_graph)
               stats = %{stats | triples_emitted: emitted}
 
               if emitted > max_triples do
@@ -1028,7 +945,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
                 {:halt, {:halt, {{:error, refusal}, stats}}}
               else
-                {:cont, {:cont, {{:ok, RDF.Dataset.add(graph, ref_graph)}, stats}}}
+                {:cont, {:cont, {{:ok, MapSet.union(graph, ref_graph)}, stats}}}
               end
 
             {:error, refusal} ->
@@ -1084,82 +1001,12 @@ defmodule AshR2RML.OBDA.InMemory do
 
   defp resolve_graph(_other, _row), do: nil
 
+  # `object` is already an `AshR2RML.NQuads` term; graph names are IRI strings (`nil` = default).
   defp add_quads(dataset, subject, predicate, object, graphs) do
     Enum.reduce(graphs, dataset, fn graph_name, acc ->
-      graph = if graph_name, do: RDF.iri(graph_name)
-      RDF.Dataset.add(acc, {RDF.iri(subject), RDF.iri(predicate), object, graph})
+      graph = if graph_name, do: {:iri, graph_name}
+      MapSet.put(acc, {{:iri, subject}, {:iri, predicate}, object, graph})
     end)
-  end
-
-  defp check_graphs_sensitive(_mapping, _ash_resource, true), do: :ok
-
-  defp check_graphs_sensitive(%Resource{} = mapping, ash_resource, false) do
-    all_maps =
-      mapping.graph_maps ++
-        mapping.subject_map.graph_maps ++
-        Enum.flat_map(mapping.predicate_object_maps, &(&1.graph_maps ++ &1.object_map.graph_maps)) ++
-        Enum.flat_map(mapping.reference_object_maps, & &1.graph_maps)
-
-    Enum.find_value(all_maps, :ok, fn
-      %GraphMap{strategy: strategy, value: value} when strategy in [:template, :column] ->
-        case check_subject_sensitive(%SubjectMap{strategy: strategy, value: value}, ash_resource, false) do
-          :ok -> nil
-          error -> error
-        end
-
-      _ ->
-        nil
-    end)
-  end
-
-  defp check_subject_sensitive(_subject_map, _ash_resource, true), do: :ok
-
-  defp check_subject_sensitive(%SubjectMap{strategy: :template, value: template}, ash_resource, false) do
-    ~r/\{([a-zA-Z0-9_]+)\}/
-    |> Regex.scan(template, capture: :all_but_first)
-    |> Enum.map(fn [field] -> field end)
-    |> check_fields_sensitive(ash_resource, "subject template")
-  end
-
-  defp check_subject_sensitive(%SubjectMap{strategy: :column, value: column}, ash_resource, false) do
-    check_fields_sensitive([to_string(column)], ash_resource, "subject column")
-  end
-
-  defp check_subject_sensitive(_subject_map, _ash_resource, false), do: :ok
-
-  defp check_joins_sensitive(_references, _ash_resource, true), do: :ok
-
-  defp check_joins_sensitive(references, ash_resource, false) do
-    references
-    |> Enum.flat_map(fn %ReferenceObjectMap{joins: joins} -> Enum.map(joins, &to_string(&1.child)) end)
-    |> check_fields_sensitive(ash_resource, "join child column")
-  end
-
-  # Resolved by attribute name OR `source` rename, without minting atoms: a sensitive attribute
-  # must not escape the check because a join names it by its storage column.
-  defp field_sensitive?(ash_resource, field) do
-    ash_resource
-    |> Ash.Resource.Info.attributes()
-    |> Enum.any?(fn attr ->
-      attr.sensitive? == true and
-        (Atom.to_string(attr.name) == field or (not is_nil(attr.source) and to_string(attr.source) == field))
-    end)
-  end
-
-  defp check_fields_sensitive(fields, ash_resource, where) do
-    case Enum.find(fields, &field_sensitive?(ash_resource, &1)) do
-      nil ->
-        :ok
-
-      field ->
-        {:error,
-         Refusal.new(
-           :REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION,
-           ash_resource,
-           "attribute #{inspect(field)} is marked sensitive?: true on the Ash resource and cannot be used in a #{where} without allow_sensitive: true",
-           %{attribute: field}
-         )}
-    end
   end
 
   defp subject_iri(%SubjectMap{strategy: :template, value: template}, row) do
@@ -1187,11 +1034,9 @@ defmodule AshR2RML.OBDA.InMemory do
 
   # Every subject/object IRI in this module is built by substituting real row data (attacker-
   # influenced whenever the substituted attribute is a plain writable string, not just a
-  # generated UUID) into a template string. `RDF.iri/1` does not validate RFC 3987 syntax on
-  # construction, and RDF.ex's Turtle writer does not escape an unescaped `>`/control
-  # character inside an IRIREF -- so an unvalidated substituted value (e.g. a name or slug
-  # containing `>`) can terminate the IRI early in the serialized Turtle and splice arbitrary
-  # extra triples into the document.
+  # generated UUID) into a template string. An unvalidated substituted value (e.g. a name or
+  # slug containing `>`) could terminate the IRI early in a serialized IRIREF and splice
+  # arbitrary extra triples into the document.
   #
   # Confirmed against a live external R2RML engine that this is exactly what a compliant
   # engine does *not* do: its `rr:template` substitution percent-encodes the
@@ -1222,7 +1067,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
   defp add_class_triples(graph, subject, class_iris, graphs) do
     Enum.reduce(class_iris, graph, fn class_iri, acc ->
-      add_quads(acc, subject, "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", RDF.iri(class_iri), graphs)
+      add_quads(acc, subject, "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", {:iri, class_iri}, graphs)
     end)
   end
 
@@ -1242,15 +1087,15 @@ defmodule AshR2RML.OBDA.InMemory do
       {:ok, acc} ->
         object_map_subject = %SubjectMap{strategy: :template, value: template}
 
-        with :ok <- check_object_template_fields(template, ash_resource),
-             :ok <- check_subject_sensitive(object_map_subject, ash_resource, allow_sensitive?) do
+        with :ok <- SpecCheck.check_object_template_fields(template, ash_resource),
+             :ok <- SpecCheck.check_subject_sensitive(object_map_subject, ash_resource, allow_sensitive?) do
           case subject_iri(object_map_subject, row) do
             nil ->
               {:cont, {:ok, acc}}
 
             object_iri ->
               graphs = graph_names(mapping, pom.graph_maps ++ pom.object_map.graph_maps, row)
-              {:cont, {:ok, add_quads(acc, subject, pom.predicate_iri, RDF.iri(object_iri), graphs)}}
+              {:cont, {:ok, add_quads(acc, subject, pom.predicate_iri, {:iri, object_iri}, graphs)}}
           end
         else
           {:error, refusal} -> {:halt, {:error, refusal}}
@@ -1258,7 +1103,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
       %PredicateObjectMap{object_map: %ObjectMap{strategy: :constant, term_type: :iri, value: iri}} = pom, {:ok, acc} ->
         graphs = graph_names(mapping, pom.graph_maps ++ pom.object_map.graph_maps, row)
-        {:cont, {:ok, add_quads(acc, subject, pom.predicate_iri, RDF.iri(iri), graphs)}}
+        {:cont, {:ok, add_quads(acc, subject, pom.predicate_iri, {:iri, iri}, graphs)}}
 
       %PredicateObjectMap{object_map: %ObjectMap{strategy: strategy, term_type: term_type}} = pom, {:ok, _acc}
       when strategy in [:template, :constant] ->
@@ -1282,7 +1127,7 @@ defmodule AshR2RML.OBDA.InMemory do
             {:cont, {:ok, acc}}
 
           value ->
-            if not allow_sensitive? and sensitive_attribute?(ash_resource, attribute) do
+            if not allow_sensitive? and SpecCheck.sensitive_attribute?(ash_resource, attribute) do
               {:halt,
                {:error,
                 Refusal.new(
@@ -1325,13 +1170,6 @@ defmodule AshR2RML.OBDA.InMemory do
     end)
   end
 
-  defp sensitive_attribute?(ash_resource, attribute) do
-    case Ash.Resource.Info.attribute(ash_resource, attribute) do
-      %{sensitive?: true} -> true
-      _ -> false
-    end
-  end
-
   # A single-column join and a genuine composite-key join (2+ `JoinCondition` entries) are
   # resolved by the same mechanism: the parent row whose `JoinCondition.parent` column values
   # equal the child's `child` column values (all pairs) is located among the parent rows read,
@@ -1352,7 +1190,7 @@ defmodule AshR2RML.OBDA.InMemory do
 
         {:ok, object_iri} ->
           graphs = graph_names(mapping, reference.graph_maps, row)
-          {:cont, {:ok, add_quads(acc, subject, reference.predicate_iri, RDF.iri(object_iri), graphs)}}
+          {:cont, {:ok, add_quads(acc, subject, reference.predicate_iri, {:iri, object_iri}, graphs)}}
 
         {:error, refusal} ->
           {:halt, {:error, refusal}}
@@ -1423,7 +1261,7 @@ defmodule AshR2RML.OBDA.InMemory do
   defp object_term(value, %ObjectMap{term_type: :iri}) do
     with {:ok, lex} <- lexical(value),
          true <- valid_iri?(lex) do
-      {:ok, RDF.iri(lex)}
+      {:ok, {:iri, lex}}
     else
       _ -> :skip
     end
@@ -1442,17 +1280,17 @@ defmodule AshR2RML.OBDA.InMemory do
   end
 
   defp build_literal(lex, %ObjectMap{language: language}) when is_binary(language) and language != "",
-    do: RDF.literal(lex, language: language)
+    do: {:literal, lex, {:lang, language}}
 
   defp build_literal(lex, %ObjectMap{datatype: %{rdf_datatype: datatype}}) when is_binary(datatype) do
     if datatype == "http://www.w3.org/2001/XMLSchema#string" do
-      RDF.literal(lex)
+      {:literal, lex}
     else
-      RDF.literal(lex, datatype: RDF.iri(datatype))
+      {:literal, lex, {:datatype, datatype}}
     end
   end
 
-  defp build_literal(lex, _object_map), do: RDF.literal(lex)
+  defp build_literal(lex, _object_map), do: {:literal, lex}
 
   defp lexical(value), do: IriTemplate.lexical(value)
 

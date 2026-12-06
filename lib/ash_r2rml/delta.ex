@@ -7,15 +7,22 @@ defmodule AshR2RML.Delta do
   @default_iterations 7
 
   @moduledoc """
-  Differential ΔG projection over materialized `RDF.Graph`s: what changed between a
+  Differential ΔG projection over materialized graphs: what changed between a
   previous materialization and the current one, plus a deterministic root digest of
   the current graph.
 
+  ## Graph representation
+
+  A graph is a list or `MapSet` of `{subject_iri, predicate_iri, object}` tuples:
+  subject and predicate are IRI strings, the object is `{:iri, iri}` or a literal
+  term as accepted by `AshR2RML.NQuads` (`{:literal, lex}`,
+  `{:literal, lex, {:datatype, iri}}`, `{:literal, lex, {:lang, tag}}`). Blank nodes
+  are not supported (the digest path refuses them with a typed refusal).
+
   ## Diff semantics
 
-  `diff/2` is plain triple-set algebra over `{s, p, o}` tuples (`RDF.Triple.t()`),
-  with `RDF.Graph`'s own deduplication providing the set semantics (a `RDF.Graph`
-  cannot hold the same {s,p,o} twice, so both inputs are already sets):
+  `diff/2` is plain triple-set algebra over the tuples above; lists are
+  deduplicated into sets first:
 
       added   = new − old
       removed = old − new
@@ -26,33 +33,17 @@ defmodule AshR2RML.Delta do
   content-derived field; the sets are materialized so callers can apply them without
   re-diffing.
 
-  ## Root digest (Blake3/SHA-256 hedge, resolved)
+  ## Root digest (superseded: now `"blake3:"` via GraphlawEx)
 
-  The spec's "Blake3/SHA-256" hedge is resolved here to **SHA-256**: no Blake3
-  implementation exists anywhere in the fleet's Elixir/Rust dependency surface
-  (verified against `mix.lock` and the graphlaw crates), so the root digest is
+  `root_digest/2` returns the engine's `"blake3:<hex>"` content id from
+  `GraphlawEx.Capability.Canonical`, computed over the canonical (sorted,
+  de-duplicated) serialization produced by `AshR2RML.NQuads.serialize/2` with every
+  triple in the default graph (N-Quads without a graph label is N-Triples). The
+  serialization is invariant under input order and duplicates.
 
-      "sha256:" <> hex(:crypto.hash(:sha256, sorted_canonical_ntriples(new_graph)))
-
-  where the serialization is `RDF.NTriples.Encoder.encode/2` with `sort: true` --
-  the encoder's own code-point sort of the canonical N-Triples lines. Hex is
-  lowercase. Blake3 adoption, if it ever happens, is a separate spec decision; the
-  `"sha256:"` string prefix makes a future algorithm change self-describing.
-
-  Determinism scope (honest boundary): sorted N-Triples is deterministic for graphs
-  whose terms are fully determined -- which is exactly what `AshR2RML.OBDA.InMemory`
-  materializes (IRIs and typed/string literals, no blank nodes -- every triple is
-  built from `RDF.iri/1`/`RDF.literal/1` over real row values). For graphs *with*
-  blank nodes, sorted N-Triples is label-dependent and NOT isomorphism-stable. When a
-  consumer needs a blank-node-stable, RDFC-1.0 root -- e.g. to match graphlaw's
-  `LawState` ids -- compute it with the wasm `canonical` op instead, exposed as
-  `AshGraphLaw.Calculation.CanonicalId` (which returns the same `"sha256:..."` shape
-  over the RDFC-1.0 canonical form; see
-  `ash_graphlaw/lib/ash_graphlaw/calculation/canonical_id.ex`). This is a
-  cross-reference, not a dependency: `AshR2RML.Delta` deliberately depends on
-  nothing outside `:crypto` and `:rdf`, and rdf-ex 3.0.1's own bundled
-  `RDF.Canonicalization` is *not* used here because the deterministic base for
-  bnode-free graphs needs no canonicalization algorithm at all.
+  Determinism scope (honest boundary): graphs here are bnode-free by construction
+  (IRIs and typed/string/language literals over real row values); a blank-node term
+  is refused by the serializer rather than hashed label-dependently.
 
   ## Wasmex memory surface (zero-copy disclosure)
 
@@ -63,11 +54,10 @@ defmodule AshR2RML.Delta do
   boundary in both directions (host→wasm on write, wasm→host on read); there is no
   memory-view/zero-copy API. So the honest v1 contract is:
 
-  1. **Pinned-sha slice contract**: the digest is computed over a pinned
-     serialization (sorted canonical N-Triples, above) whose encoder version is
-     pinned by this repo's `mix.lock` (`rdf 3.0.1`), and the `"sha256:"` prefix pins
-     the algorithm. A consumer can reproduce the digest byte-identically from any
-     serialization of the same graph.
+  1. **Pinned slice contract**: the digest is computed over a pinned
+     serialization (canonical N-Quads from `AshR2RML.NQuads`, above) and the
+     `"blake3:"` prefix pins the algorithm. A consumer can reproduce the digest
+     byte-identically from any serialization of the same graph.
   2. **Measured copy cost, disclosed** (see `test/delta_budget_test.exs`, whose
      measured medians are recorded in the budget table below): the digest path costs
      one serialization + one hash over the whole graph -- the same asymptotics the
@@ -97,10 +87,19 @@ defmodule AshR2RML.Delta do
   100-row tier.
   """
 
+  @typedoc "Object term: `{:iri, iri}` or a literal tuple (see `AshR2RML.NQuads`)."
+  @type object :: AshR2RML.NQuads.term_t()
+
+  @typedoc "A statement: subject IRI string, predicate IRI string, object term."
+  @type triple :: {String.t(), String.t(), object()}
+
+  @typedoc "A graph: a list or `MapSet` of triples."
+  @type graph :: [triple()] | MapSet.t(triple()) | struct()
+
   @typedoc "The Δ between two materialized graphs plus the current graph's root digest."
   @type t :: %{
-          required(:added) => [RDF.Triple.t()],
-          required(:removed) => [RDF.Triple.t()],
+          required(:added) => [triple()],
+          required(:removed) => [triple()],
           required(:unchanged_count) => non_neg_integer(),
           required(:root_digest) => String.t()
         }
@@ -109,10 +108,13 @@ defmodule AshR2RML.Delta do
   Diffs `old_graph` against `new_graph` (triple-set algebra; see moduledoc) and
   returns the delta map with `root_digest` over `new_graph`.
   """
-  @spec diff(RDF.Graph.t(), RDF.Graph.t(), keyword()) :: t() | {:error, AshR2RML.Refusal.t()}
-  def diff(%RDF.Graph{} = old_graph, %RDF.Graph{} = new_graph, opts \\ []) when is_list(opts) do
+  @spec diff(graph(), graph(), keyword()) :: t() | {:error, AshR2RML.Refusal.t()}
+  def diff(old_graph, new_graph, opts \\ []) when is_list(opts) do
+    opts = normalize_bounds(opts)
+
     with :ok <- check_bound(old_graph, opts),
-         :ok <- check_bound(new_graph, opts) do
+         :ok <- check_bound(new_graph, opts),
+         digest when is_binary(digest) <- root_digest(new_graph, opts) do
       old_set = triple_set(old_graph)
       new_set = triple_set(new_graph)
 
@@ -120,37 +122,137 @@ defmodule AshR2RML.Delta do
         added: new_set |> MapSet.difference(old_set) |> Enum.sort(),
         removed: old_set |> MapSet.difference(new_set) |> Enum.sort(),
         unchanged_count: old_set |> MapSet.intersection(new_set) |> MapSet.size(),
-        root_digest: root_digest(new_graph)
+        root_digest: digest
       }
     end
   end
 
-  defp check_bound(%RDF.Graph{} = graph, opts) do
-    AshR2RML.MaterializationBound.check(
-      :delta,
-      "triple",
-      RDF.Graph.triple_count(graph),
-      graph,
-      opts
-    )
+  @doc """
+  The default resource bounds applied to `diff/3` and `root_digest/2`, derived from
+  `GraphlawEx.Capability.Limits` (datalog derived facts, join steps, output bytes).
+  """
+  @spec bounds() :: %{
+          items: non_neg_integer(),
+          bytes: non_neg_integer(),
+          join_steps: non_neg_integer()
+        }
+  def bounds, do: AshR2RML.MaterializationBound.defaults()
+
+  defp check_bound(graph, opts) do
+    AshR2RML.MaterializationBound.check(:delta, "triple", triple_count(graph), graph, opts)
   end
 
+  defp triple_count(%MapSet{} = set), do: MapSet.size(set)
+  defp triple_count(list) when is_list(list), do: length(list)
+
   @doc """
-  The deterministic root digest of `graph`: `"sha256:" <> lowercase-hex` over the
-  sorted canonical N-Triples serialization (see moduledoc for the determinism scope
-  and the RDFC-1.0 cross-reference).
+  The root digest of `graph`: `"blake3:" <> hex`, the content id minted by
+  `GraphlawEx.Capability.Canonical` (RDFC-1.0 canonical form) over the sorted
+  `AshR2RML.NQuads` serialization. Needs the supervised `GraphlawEx.Pool`. Pass
+  `graphlaw_opts: [...]` to forward options (e.g. `lease:`) to the capability.
+  Authority refusals map to `:REFUSED_UNAUTHORIZED` / `:REFUSED_LEASE_REQUIRED`.
   """
-  @spec root_digest(RDF.Graph.t(), keyword()) :: String.t() | {:error, AshR2RML.Refusal.t()}
-  def root_digest(%RDF.Graph{} = graph, opts \\ []) when is_list(opts) do
-    with :ok <- check_bound(graph, opts) do
-      {:ok, ntriples} = RDF.NTriples.Encoder.encode(graph, sort: true)
-      "sha256:" <> Base.encode16(:crypto.hash(:sha256, ntriples), case: :lower)
+  @spec root_digest(graph(), keyword()) :: String.t() | {:error, AshR2RML.Refusal.t()}
+  def root_digest(graph, opts \\ []) when is_list(opts) do
+    opts = normalize_bounds(opts)
+
+    with :ok <- check_bound(graph, opts),
+         {:ok, nquads} <- AshR2RML.NQuads.serialize(quads(graph), nquads_opts(opts)) do
+      graphlaw_digest(nquads, Keyword.get(opts, :graphlaw_opts, []))
     end
   end
 
-  # An RDF.Graph is already a triple set (no duplicate {s,p,o}); RDF.Graph.triples/1
-  # yields the {s,p,o} tuples directly, so this is the whole normalization.
-  defp triple_set(%RDF.Graph{} = graph), do: MapSet.new(RDF.Graph.triples(graph))
+  # Triples are default-graph quads; N-Quads without a graph label is N-Triples.
+  defp quads(graph) do
+    for {s, p, o} <- triple_set(graph), do: {{:iri, s}, {:iri, p}, o, nil}
+  end
+
+  # Fail closed: the caller's bounds (and `unsafe: true`, the only way to honour `:infinity`)
+  # are forwarded to NQuads; absent bounds fall to the default materialization bounds.
+  defp nquads_opts(opts), do: Keyword.take(opts, [:max, :max_bytes, :unsafe])
+
+  # Fail-closed `:infinity` resolution: without `unsafe: true`, a caller `max: :infinity` /
+  # `max_bytes: :infinity` opts out of the application-env bound but stays bounded by the
+  # engine default (`AshR2RML.MaterializationBound.defaults/0`) — it never becomes unbounded,
+  # and an explicit opt-out is never silently downgraded to a tighter env bound. Concrete
+  # integer bounds and absent bounds pass through untouched. `unsafe: true` honours `:infinity`
+  # through both stages (this function and the NQuads stage via `nquads_opts/1`). Idempotent:
+  # `diff/3` normalizes, then `root_digest/2` normalizes the already-normalized opts again.
+  defp normalize_bounds(opts) do
+    if Keyword.get(opts, :unsafe, false) == true do
+      opts
+    else
+      %{items: items, bytes: bytes} = AshR2RML.MaterializationBound.defaults()
+      opts |> normalize_bound(:max, items) |> normalize_bound(:max_bytes, bytes)
+    end
+  end
+
+  defp normalize_bound(opts, key, default) do
+    if Keyword.get(opts, key) == :infinity do
+      Keyword.put(opts, key, default)
+    else
+      opts
+    end
+  end
+
+  # Content id minted by the GraphLaw engine's `canonical` op (RDFC-1.0, BLAKE3):
+  # `"blake3:" <> hex`. Blank-node-stable, unlike a plain hash of N-Triples.
+  defp graphlaw_digest(ntriples, graphlaw_opts) do
+    "canonical"
+    |> AshR2RML.Graphlaw.run(%{"data" => %{"text" => ntriples}}, graphlaw_opts)
+    |> digest_result()
+  end
+
+  @doc false
+  @spec digest_result(term()) :: String.t() | {:error, AshR2RML.Refusal.t()}
+  def digest_result(result) do
+    case result do
+      {:ok, %{id: "blake3:" <> _ = id}} ->
+        id
+
+      {:ok, %{id: id}} ->
+        {:error,
+         AshR2RML.Refusal.new(
+           :REFUSED_WORKER_CRASHED,
+           :delta,
+           "graphlaw canonical returned a non-blake3 id",
+           %{id: inspect(id)}
+         )}
+
+      {:error, %AshR2RML.Error{code: code} = error} ->
+        {:error, AshR2RML.Refusal.new(code, :delta, "graphlaw canonical refused: #{error.message}", %{})}
+
+      {:ok, other} ->
+        {:error,
+         AshR2RML.Refusal.new(
+           :REFUSED_WORKER_CRASHED,
+           :delta,
+           "graphlaw canonical returned a result without an id",
+           %{result: inspect(other)}
+         )}
+
+      {:error, other} ->
+        {:error,
+         AshR2RML.Refusal.new(
+           :REFUSED_WORKER_CRASHED,
+           :delta,
+           "graphlaw canonical refused with a non-AshR2RML error",
+           %{error: inspect(other)}
+         )}
+
+      other ->
+        {:error,
+         AshR2RML.Refusal.new(
+           :REFUSED_WORKER_CRASHED,
+           :delta,
+           "graphlaw canonical returned an unexpected term",
+           %{result: inspect(other)}
+         )}
+    end
+  end
+
+  defp triple_set(%MapSet{} = set), do: set
+  defp triple_set(list) when is_list(list), do: MapSet.new(list)
 
   @doc false
   def spec_budget_ms, do: @spec_budget_ms

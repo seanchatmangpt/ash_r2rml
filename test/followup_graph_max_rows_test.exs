@@ -59,7 +59,7 @@ defmodule AshR2RML.FollowupGraphMaxRowsTest do
   end
 
   test "merged GRAPH ?g solutions above max_rows are refused" do
-    assert {:error, %{code: :REFUSED_RESULT_LIMIT_EXCEEDED}} =
+    assert {:error, %{code: :REFUSED_RESOURCE_BOUND}} =
              InMemory.query(GraphRow, mapping(), @select, domain: Domain, max_rows: 2)
   end
 

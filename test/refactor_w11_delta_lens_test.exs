@@ -9,9 +9,10 @@ defmodule AshR2RML.RefactorW11DeltaLensTest do
   alias AshR2RML.Refusal
 
   test "a struct passed as options is refused, not read as an empty option map" do
-    graph = RDF.Graph.new({RDF.iri("http://schema.org/Person"), RDF.type(), RDF.iri("http://schema.org/Thing")})
+    statements =
+      MapSet.new([{"http://schema.org/Person", "http://schema.org/knows", {:iri, "http://schema.org/Thing"}}])
 
-    assert {:error, %Refusal{}} = Changeset.new(graph)
+    assert {:error, %Refusal{}} = Changeset.new(statements)
   end
 
   test "a plain map of options still builds" do

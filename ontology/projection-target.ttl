@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 ash_r2rml contributors
+# SPDX-License-Identifier: MIT
+#
+# Projection target: binds the single projected file priv/graphlaw.pins.
+
+@prefix schema: <http://schema.org/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<http://schema.org/ash_r2rml/projection/graphlaw-pins>
+    a schema:Dataset ;
+    schema:name "graphlaw.pins projection" ;
+    schema:description "Pins for graphlaw_version, abi_version, wasm_blake3, registry_blake3 consumed by GraphlawEx Capability.Registry and Pool checks." ;
+    schema:contentUrl "priv/graphlaw.pins" ;
+    schema:encodingFormat "text/plain" ;
+    schema:version "26.11.25" .

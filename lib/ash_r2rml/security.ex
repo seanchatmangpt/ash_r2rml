@@ -29,6 +29,84 @@ defmodule AshR2RML.Security do
   alias AshR2RML.Security.Fields
 
   @doc """
+  Fail-closed authority gate for a publication surface, composing the two independent
+  `graphlaw_ex` authority inputs: the presented lease (`GraphlawEx.Authority.authorize/2`)
+  and the operator kill-switch (`GraphlawEx.KillSwitch.check/1`). Revocation always wins.
+
+  Options:
+
+    * `:ceiling` - required ceiling, `:observe | :select | :construct` (default `:select`).
+    * `:wasm_sha256` - engine digest the kill-switch scope is matched against (default `nil`,
+      which only an `"all"`-scoped revocation covers).
+
+  Returns `:ok` or `{:error, %AshR2RML.Refusal{}}`. A missing or under-ceiling lease is
+  `:REFUSED_LEASE_REQUIRED`; a malformed lease, unknown ceiling, revocation, or any
+  exception while checking is `:REFUSED_UNAUTHORIZED` (fail closed).
+  """
+  @spec authorize_publication(module() | term(), term(), keyword()) :: :ok | {:error, AshR2RML.Refusal.t()}
+  def authorize_publication(subject, lease, opts \\ []) when is_list(opts) do
+    ceiling = Keyword.get(opts, :ceiling, :select)
+
+    with :ok <- check_kill_switch(subject, Keyword.get(opts, :wasm_sha256)) do
+      check_lease(subject, ceiling, lease)
+    end
+  rescue
+    error ->
+      {:error,
+       AshR2RML.Refusal.new(:REFUSED_UNAUTHORIZED, subject, "authority check failed closed", %{
+         reason: inspect(error.__struct__)
+       })}
+  catch
+    kind, _reason ->
+      {:error,
+       AshR2RML.Refusal.new(:REFUSED_UNAUTHORIZED, subject, "authority check failed closed", %{
+         reason: inspect(kind)
+       })}
+  end
+
+  defp check_kill_switch(subject, wasm_sha256) do
+    case GraphlawEx.KillSwitch.check(wasm_sha256) do
+      :ok ->
+        :ok
+
+      {:error, refusal} ->
+        {:error,
+         AshR2RML.Refusal.new(:REFUSED_UNAUTHORIZED, subject, "operator revocation covers this engine", %{
+           refusal_code: "lease_revoked",
+           epoch: Map.get(refusal.details, :epoch),
+           scope: Map.get(refusal.details, :scope)
+         })}
+    end
+  end
+
+  defp check_lease(subject, ceiling, _lease) when ceiling not in [:observe, :select, :construct] do
+    {:error,
+     AshR2RML.Refusal.new(:REFUSED_INVALID_OPTION, subject, "unknown required ceiling #{inspect(ceiling)}", %{
+       option: :ceiling
+     })}
+  end
+
+  defp check_lease(subject, ceiling, lease) do
+    case GraphlawEx.Authority.authorize({:ceiling, ceiling}, lease) do
+      :ok ->
+        :ok
+
+      {:error, %GraphlawEx.Error{evidence: evidence} = error} ->
+        code =
+          case evidence do
+            %{"refusal_code" => "ceiling_unmet"} -> :REFUSED_LEASE_REQUIRED
+            _ -> :REFUSED_UNAUTHORIZED
+          end
+
+        {:error,
+         AshR2RML.Refusal.new(code, subject, error.detail, %{
+           refusal_code: Map.get(evidence, "refusal_code"),
+           required: ceiling
+         })}
+    end
+  end
+
+  @doc """
   Removes cloaked plain-column predicate maps, `sensitive?: true` attributes and, when
   `ash_resource` is not `Ash.DataLayer.Ets`-backed (unknown layers fail closed), R2RML-mapped
   attributes that carry an explicit `field_policy`. Field-policy exclusions are recorded in
@@ -342,7 +420,7 @@ defmodule AshR2RML.Security do
   @spec admit_in_memory_mapping(module(), Resource.t(), keyword()) ::
           {:ok, Resource.t()} | {:error, AshR2RML.Refusal.t()}
   def admit_in_memory_mapping(ash_resource, %Resource{} = mapping, opts \\ []) when is_atom(ash_resource) do
-    allow_sensitive? = Keyword.get(opts, :allow_sensitive, false) == true
+    allow_sensitive? = Keyword.get(opts, :allow_sensitive, false) === true
 
     with :ok <- check_in_memory_subject(ash_resource, mapping, allow_sensitive?),
          :ok <- check_in_memory_graph_sensitivity(ash_resource, mapping, allow_sensitive?) do

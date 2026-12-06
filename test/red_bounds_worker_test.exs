@@ -15,7 +15,7 @@ defmodule AshR2RML.RedBoundsWorkerTest do
   alias AshR2RML.OBDA
   alias AshR2RML.OBDA.Worker
   alias AshR2RML.Refusal
-  alias AshR2RML.SPARQL.{Local, Protocol}
+  alias AshR2RML.SPARQL.Local
 
   defmodule Boom do
     use Ash.Resource.Preparation
@@ -166,11 +166,9 @@ defmodule AshR2RML.RedBoundsWorkerTest do
   describe "H41 local SPARQL isolation" do
     test "H41 a cartesian-product query is refused typed instead of killing the caller" do
       graph =
-        RDF.Graph.new(
-          for i <- 1..2000 do
-            {RDF.iri("http://schema.org/s#{i}"), RDF.iri(@name_pred), RDF.literal("v#{i}")}
-          end
-        )
+        for i <- 1..2000 do
+          {{:iri, "http://schema.org/s#{i}"}, {:iri, @name_pred}, {:literal, "v#{i}"}, nil}
+        end
 
       query = "SELECT * WHERE { ?a ?p ?o . ?b ?q ?r }"
       parent = self()
@@ -189,7 +187,10 @@ defmodule AshR2RML.RedBoundsWorkerTest do
           60_000 -> :deadline
         end
 
-      assert {:error, %Refusal{}} = outcome
+      # Engine isolation: the caller survives and receives a typed refusal (row bound) or a
+      # typed engine error (memory/time bound), never an escape or a dead caller.
+      assert {:error, typed} = outcome
+      assert match?(%Refusal{}, typed) or match?(%Error{}, typed)
     end
   end
 
@@ -197,27 +198,5 @@ defmodule AshR2RML.RedBoundsWorkerTest do
     Local.query(graph, query, max_rows: 1_000)
   catch
     kind, reason -> {:escaped, kind, reason}
-  end
-
-  describe "H42 protocol max_rows validation" do
-    test "H42 invalid max_rows is refused before any connection is made" do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
-      {:ok, port} = :inet.port(listener)
-      endpoint = "http://127.0.0.1:#{port}/sparql"
-
-      on_exit(fn -> :gen_tcp.close(listener) end)
-
-      for bad <- [0, :infinity, -1] do
-        result =
-          Protocol.query(endpoint, "SELECT * WHERE { ?s ?p ?o }",
-            allow_private_network: true,
-            timeout: 500,
-            max_rows: bad
-          )
-
-        assert {:error, _} = result
-        assert {:error, :timeout} == :gen_tcp.accept(listener, 0), "max_rows #{inspect(bad)} caused I/O"
-      end
-    end
   end
 end

@@ -26,14 +26,4 @@ defmodule AshR2RML.QueryBuilder.Pushdown do
           fetch: pos_integer() | nil,
           keys: [map()]
         }
-
-  @doc """
-  The value of the `:query_pushdown` read option understood by `AshR2RML.OBDA.InMemory`.
-
-  Only the spec whose `ash_resource == resource` is read through
-  `AshR2RML.QueryBuilder.pushdown_query/4`; every other spec reads as before.
-  """
-  @spec read_option(t()) :: %{resource: module(), mapping: Resource.t(), plan: Plan.t()}
-  def read_option(%__MODULE__{resource: resource, mapping: mapping, plan: plan}),
-    do: %{resource: resource, mapping: mapping, plan: plan}
 end

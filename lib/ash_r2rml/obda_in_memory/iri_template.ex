@@ -106,12 +106,26 @@ defmodule AshR2RML.OBDA.InMemory.IriTemplate do
     if valid_iri?(candidate), do: candidate, else: nil
   end
 
-  @doc "True when `value` is a binary that parses as a valid IRI."
+  # A function, not a module attribute: compiled regexes must not live in the literal pool (OTP 28).
+  defp iri_shape, do: ~r/\A[A-Za-z][A-Za-z0-9+.\-]*:[^\x00-\x20\x7F-\x9F<>"{}|\\^`]*\z/u
+
+  @doc """
+  True when `value` is a binary with a scheme and no control character, space or any of
+  `<>"{}|\\^` and the backtick. Deliberately conservative: it is a pure check that never
+  admits a value able to terminate an IRIREF early in N-Quads.
+
+  ## Examples
+
+      iex> AshR2RML.OBDA.InMemory.IriTemplate.valid_iri?("http://schema.org/a")
+      true
+      iex> AshR2RML.OBDA.InMemory.IriTemplate.valid_iri?("no scheme")
+      false
+      iex> AshR2RML.OBDA.InMemory.IriTemplate.valid_iri?("https://schema.org/a>b")
+      false
+  """
   @spec valid_iri?(term()) :: boolean()
   def valid_iri?(value) when is_binary(value) do
-    value |> RDF.iri() |> RDF.IRI.valid?()
-  rescue
-    _error in [ArgumentError, RDF.IRI.InvalidError] -> false
+    String.valid?(value) and Regex.match?(iri_shape(), value)
   end
 
   def valid_iri?(_value), do: false

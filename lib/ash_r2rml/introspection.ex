@@ -55,6 +55,10 @@ defmodule AshR2RML.Introspection do
     end
   end
 
+  @doc "GraphLaw registry digests, limits and per-op limits (see `AshR2RML.Introspection.Manifest.graphlaw_surface/0`)."
+  @spec graphlaw_surface() :: AshR2RML.Introspection.Manifest.graphlaw_surface()
+  defdelegate graphlaw_surface(), to: AshR2RML.Introspection.Manifest
+
   @doc "Identifies which Ash data layer backs a resource: `:postgres`, `:ets`, or `:unknown`."
   @spec backend(module()) :: :postgres | :ets | :unknown
   def backend(resource) when is_atom(resource) do

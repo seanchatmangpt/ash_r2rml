@@ -205,7 +205,7 @@ defmodule AshR2RML.DeterminismTest do
     end
 
     defp triple_set(graph) do
-      graph |> RDF.Graph.triples() |> MapSet.new()
+      MapSet.new(graph)
     end
 
     @ids ~w(i01 i02 i03 i04 i05 i06 i07)

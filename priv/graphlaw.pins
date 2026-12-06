@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ash_r2rml contributors
+# SPDX-License-Identifier: MIT
+#
+# GraphLaw pins for ash_r2rml (key=value, one per line). Compared by `mix ash_r2rml.verify_pins`
+# against graphlaw_ex's live values. Projected from ontology/projection-target.ttl.
+#
+# graphlaw_version, abi_version, wasm_blake3: graphlaw_ex priv/graphlaw/MANIFEST.json
+#   (wasm_blake3 also equals priv/graphlaw/graphlaw.wasm.blake3 and the wasm row of
+#   graphlaw/registry/ARTIFACTS.blake3).
+# registry_blake3: MANIFEST.json carries no registry digest. Authority: the registry row of
+#   graphlaw/registry/ARTIFACTS.blake3, which equals
+#   GraphlawEx.Capability.Registry.registry_blake3/0 (generated for GraphLaw 26.11.25):
+#   blake3:5a0ca3cd...da5acc (re-pinned 2026-11-25; the two agree).
+graphlaw_version=26.11.25
+abi_version=1
+wasm_blake3=66369e37ad71d8c19817951565aad669379aa9b97ef5dacf7dda403f304cb117
+registry_blake3=blake3:5a0ca3cd5f8dba59392eac9f2feed93622e99bd74bc7f97216fcfdc22fda5acc

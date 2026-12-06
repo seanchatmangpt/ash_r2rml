@@ -8,8 +8,8 @@ defmodule AshR2RML.OBDAInMemoryJoinsEncodingTest do
   `ReferenceObjectMap`, composite (multi-column) join conditions, percent-encoding of
   template-substituted values, nil handling and empty datasets.
 
-  Real `Ash.DataLayer.Ets` rows (private tables), real `Ash.create!/read!`, real
-  `RDF.Graph`, real SPARQL engine. Mappings are hand-built IR (same pattern as
+  Real `Ash.DataLayer.Ets` rows (private tables), real `Ash.create!/read!`, native
+  triple sets, real GraphLaw SPARQL engine. Mappings are hand-built IR (same pattern as
   `Warehouse` in `test/support/grand_example/resources.ex`) because the composite
   natural-key templates deliberately omit the physical `{id}` placeholder.
   """
@@ -222,15 +222,12 @@ defmodule AshR2RML.OBDAInMemoryJoinsEncodingTest do
     |> Ash.create!(domain: Dom)
   end
 
-  defp triples({:ok, %RDF.Graph{} = graph}), do: graph |> RDF.Graph.triples() |> MapSet.new()
+  defp triples({:ok, %MapSet{} = graph}), do: graph
 
-  defp t(s, p, o) when is_binary(o) and binary_part(o, 0, 4) in ["http", "urn:"],
-    do: {RDF.iri(s), RDF.iri(p), RDF.iri(o)}
+  defp t(s, p, o), do: {s, p, {:iri, o}}
 
-  defp t(s, p, o), do: {RDF.iri(s), RDF.iri(p), RDF.literal(o)}
-
-  defp ty(s, class), do: {RDF.iri(s), RDF.iri(@rdf_type), RDF.iri(class)}
-  defp lit(s, p, o), do: {RDF.iri(s), RDF.iri(p), RDF.literal(o)}
+  defp ty(s, class), do: {s, @rdf_type, {:iri, class}}
+  defp lit(s, p, o), do: {s, p, {:literal, o}}
 
   # -- joins ------------------------------------------------------------------
 
@@ -368,8 +365,8 @@ defmodule AshR2RML.OBDAInMemoryJoinsEncodingTest do
   # -- empty dataset ----------------------------------------------------------
 
   test "empty dataset: materialize returns an empty graph and query returns zero rows" do
-    assert {:ok, %RDF.Graph{} = graph} = InMemory.materialize(Item, item_mapping(), domain: Dom)
-    assert RDF.Graph.triples(graph) == []
+    assert {:ok, %MapSet{} = graph} = InMemory.materialize(Item, item_mapping(), domain: Dom)
+    assert MapSet.size(graph) == 0
 
     assert {:ok, obs} = InMemory.query(Item, item_mapping(), "SELECT ?s ?n WHERE { ?s <#{@name}> ?n }", domain: Dom)
     assert obs.rows == []

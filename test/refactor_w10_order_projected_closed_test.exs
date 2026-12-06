@@ -1,11 +1,8 @@
-# SPDX-FileCopyrightText: 2026 ash_r2rml contributors <https://github.com/seanchatmangpt/ash_r2rml/graphs/contributors>
-#
-# SPDX-License-Identifier: MIT
-
 defmodule AshR2RML.RefactorW10OrderProjectedClosedTest do
   @moduledoc """
-  A SELECT with ORDER BY whose SELECT clause text cannot be matched is refused through
-  `AshR2RML.OBDA.query/3` instead of failing open; other forms and no-ORDER-BY queries are untouched.
+  ORDER BY over a variable that is not projected is answered by the GraphLaw engine through
+  `AshR2RML.OBDA.query/3` (the engine sorts before projecting); a no-ORDER-BY query and a
+  syntactically broken one behave as before.
   """
 
   use ExUnit.Case, async: false
@@ -13,7 +10,7 @@ defmodule AshR2RML.RefactorW10OrderProjectedClosedTest do
   alias AshR2RML.Mapping.{Datatype, LogicalTable, ObjectMap, PredicateObjectMap, Resource, SubjectMap}
 
   @ex "urn:uuid:"
-  @s "http://schema.org/"
+  @s "https://schema.org/"
   @xsd_string "http://www.w3.org/2001/XMLSchema#string"
 
   defmodule Dom do
@@ -90,17 +87,23 @@ defmodule AshR2RML.RefactorW10OrderProjectedClosedTest do
 
   @where "WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank }"
 
-  test "unmatched SELECT clause with ORDER BY is refused through OBDA.query" do
-    assert {:error, error} = run("SELECT?name #{@where} ORDER BY ?rank")
-    assert Map.get(error, :code, Map.get(error, :reason)) == :REFUSED_UNSUPPORTED_SPARQL_FEATURE
+  test "ORDER BY an unprojected variable orders the projected rows" do
+    assert {:ok, result} = run("SELECT ?name #{@where} ORDER BY ?rank")
+    assert Enum.map(result.bindings, & &1["name"]) == ["bob", "alice", "carol"]
   end
 
-  test "pure check: unmatched SELECT refused, non-SELECT and no-ORDER-BY untouched" do
-    check = &AshR2RML.OBDA.check_order_projected/1
-    assert {:error, %AshR2RML.Refusal{}} = check.("SELECT?y WHERE { ?s ?p ?y } ORDER BY ?y")
-    assert {:error, %AshR2RML.Refusal{}} = check.("# c\nPREFIX a: <#{@s}>\nSELECT?y WHERE { ?s ?p ?y } ORDER BY ?y")
-    assert :ok = check.("ASK{ ?s ?p ?y } ORDER BY ?y")
-    assert :ok = check.("SELECT?y WHERE { ?s ?p ?y }")
-    assert :ok = check.("SELECT ?y WHERE { ?s ?p ?y } ORDER BY ?y")
+  test "ORDER BY a projected variable orders the rows" do
+    assert {:ok, result} = run("SELECT ?name #{@where} ORDER BY ?name")
+    assert Enum.map(result.bindings, & &1["name"]) == ["alice", "bob", "carol"]
+  end
+
+  test "a query without ORDER BY returns every row" do
+    assert {:ok, result} = run("SELECT ?name #{@where}")
+    assert Enum.sort(Enum.map(result.bindings, & &1["name"])) == ["alice", "bob", "carol"]
+  end
+
+  test "a syntactically broken query is a typed refusal" do
+    assert {:error, error} = run("SELECT ?name WHERE { ?p <#{@s}name> ?name ORDER BY ?name")
+    assert is_atom(Map.get(error, :code))
   end
 end

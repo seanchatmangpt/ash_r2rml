@@ -5,7 +5,7 @@
 defmodule AshR2RML.RefactorW9GuardTestsTest do
   @moduledoc """
   Real-collaborator tests that fail when a guard is removed: the reference-pass triple bound,
-  the SPARQL protocol option allowlist, the graph-map sensitivity check reached through
+  the graph-map sensitivity check reached through
   `InMemory.materialize/3`, and `require_authorizer` / `require_tenant` forwarding by `OBDA.query/3`.
   """
 
@@ -26,7 +26,6 @@ defmodule AshR2RML.RefactorW9GuardTestsTest do
   alias AshR2RML.OBDA
   alias AshR2RML.OBDA.InMemory
   alias AshR2RML.Refusal
-  alias AshR2RML.SPARQL.Protocol
 
   defmodule Domain do
     use Ash.Domain, validate_config_inclusion?: false
@@ -240,23 +239,8 @@ defmodule AshR2RML.RefactorW9GuardTestsTest do
 
     test "a generous max_triples admits the same mapping" do
       assert {:ok, graph} = InMemory.materialize(Node, node_mapping(), domain: Domain, max_triples: 1_000)
-      assert RDF.Graph.triple_count(graph) > 3
-    end
-  end
-
-  describe "SPARQL.Protocol option allowlist" do
-    test "an unknown option is refused with the unknown key in evidence (endpoint never contacted)" do
-      assert {:error, %Refusal{code: :REFUSED_INVALID_FEDERATION_ENVIRONMENT} = refusal} =
-               Protocol.query("http://93.184.216.34/sparql", @select, bogus_option: true)
-
-      assert refusal.evidence.unknown_options == [:bogus_option]
-    end
-
-    test "accepted options pass validation and reach the endpoint guard instead" do
-      assert {:error, %Refusal{code: :REFUSED_INVALID_FEDERATION_ENVIRONMENT} = refusal} =
-               Protocol.query("http://127.0.0.1:9/sparql", @select, timeout: 100, max_rows: 1)
-
-      refute Map.has_key?(refusal.evidence, :unknown_options)
+      assert %MapSet{} = graph
+      assert MapSet.size(graph) > 3
     end
   end
 
@@ -278,7 +262,7 @@ defmodule AshR2RML.RefactorW9GuardTestsTest do
     test "allow_sensitive: true admits the same graph map" do
       mapping = person_mapping([%GraphMap{strategy: :template, value: "http://schema.org/graph/{ssn}"}])
 
-      assert {:ok, %RDF.Graph{}} = InMemory.materialize(Person, mapping, domain: Domain, allow_sensitive: true)
+      assert {:ok, %MapSet{}} = InMemory.materialize(Person, mapping, domain: Domain, allow_sensitive: true)
     end
   end
 

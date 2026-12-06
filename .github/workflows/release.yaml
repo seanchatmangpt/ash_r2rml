@@ -13,6 +13,9 @@ permissions:
   contents: read
   checks: read
 
+env:
+  ASH_R2RML_GRAPHLAW_EX_PATH: ${{ github.workspace }}/_graphlaw/graphlaw_ex
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -89,6 +92,14 @@ jobs:
       - name: Assert exact tag subject identity
         run: test "$(git rev-parse HEAD)" = "${{ github.sha }}"
 
+      - name: Checkout graphlaw (graphlaw_ex path dependency)
+        uses: actions/checkout@v7
+        with:
+          repository: seanchatmangpt/graphlaw
+          # REQUIRES-OPERATOR: pin ref (no commit in priv/graphlaw.pins or exact-head court)
+          path: _graphlaw
+          persist-credentials: false
+
       - name: Refuse tag commit not on origin/main
         shell: bash
         run: |
@@ -114,6 +125,9 @@ jobs:
           set -euo pipefail
           rm -rf deps _build
           mix deps.get
+
+      - name: Fetch graphlaw WASM artifact
+        run: mix graphlaw_ex.fetch
 
       - name: Compile exact release subject
         run: mix compile --force --warnings-as-errors

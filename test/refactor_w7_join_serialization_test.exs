@@ -6,7 +6,7 @@ defmodule AshR2RML.RefactorW7JoinSerializationTest do
   @moduledoc """
   Parent subject IRIs and child join-key IRIs share one lexical serializer, so a join on a
   `:utc_datetime` or `:decimal` key emits the reference triple instead of silently dropping it.
-  Real `Ash.DataLayer.Ets` rows, real `RDF.Graph`.
+  Real `Ash.DataLayer.Ets` rows, native triple sets.
   """
   use ExUnit.Case, async: true
 
@@ -165,7 +165,7 @@ defmodule AshR2RML.RefactorW7JoinSerializationTest do
   end
 
   defp has_triple?({:ok, graph}, s, p, o) do
-    graph |> RDF.Graph.triples() |> Enum.member?({RDF.iri(s), RDF.iri(p), RDF.iri(o)})
+    Enum.member?(graph, {s, p, {:iri, o}})
   end
 
   test "lexical form is ISO 8601 for datetimes and plain notation for decimals" do

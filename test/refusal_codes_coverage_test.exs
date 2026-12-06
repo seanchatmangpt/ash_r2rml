@@ -6,7 +6,7 @@ defmodule AshR2RML.RefusalCodesCoverageTest do
   @moduledoc """
   One real trigger per refusal code that previously had no direct test:
   REFUSED_AMBIGUOUS_RELATIONSHIP, REFUSED_UNKNOWN_ATTRIBUTE, REFUSED_INVALID_TERM_MAP,
-  UNSUPPORTED_TERM_TYPE, REFUSED_INVALID_FEDERATION_ENVIRONMENT,
+  UNSUPPORTED_TERM_TYPE,
   REFUSED_UNPROVEN_EQUIVALENCE, REFUSED_UNSUPPORTED_SPARQL_FEATURE.
 
   DSL-compile emitters (resource.ex Persist transformer) surface only the refusal detail
@@ -233,22 +233,6 @@ defmodule AshR2RML.RefusalCodesCoverageTest do
     end
   end
 
-  describe "REFUSED_INVALID_FEDERATION_ENVIRONMENT" do
-    @query "SELECT * WHERE { ?s ?p ?o }"
-
-    test "refuses a non-http scheme" do
-      assert {:error, %Refusal{code: :REFUSED_INVALID_FEDERATION_ENVIRONMENT} = refusal} =
-               AshR2RML.SPARQL.Protocol.query("ftp://127.0.0.1/sparql", @query)
-
-      assert refusal.detail =~ "http or https"
-    end
-
-    test "refuses an http URL with an empty host" do
-      assert {:error, %Refusal{code: :REFUSED_INVALID_FEDERATION_ENVIRONMENT}} =
-               AshR2RML.SPARQL.Protocol.query("http:///sparql", @query)
-    end
-  end
-
   describe "REFUSED_UNPROVEN_EQUIVALENCE" do
     test "Query.admit refuses a non-query term" do
       assert {:error, %Refusal{code: :REFUSED_UNPROVEN_EQUIVALENCE} = refusal} =
@@ -261,7 +245,7 @@ defmodule AshR2RML.RefusalCodesCoverageTest do
       assert {:error, %Refusal{code: :REFUSED_UNSUPPORTED_SPARQL_FEATURE} = refusal} =
                AshR2RML.SPARQL.Query.admit("this is definitely not sparql")
 
-      assert refusal.detail =~ "language admission"
+      assert refusal.detail =~ "no SELECT, ASK, CONSTRUCT or DESCRIBE form"
     end
 
     test "Query.load_file refuses an unreadable path" do
@@ -273,11 +257,11 @@ defmodule AshR2RML.RefusalCodesCoverageTest do
       assert refusal.detail =~ "failed to read SPARQL file"
     end
 
-    test "Local.query refuses a valid query over data SPARQL.ex cannot execute against" do
+    test "Local.query refuses a valid query over data that is neither quads nor N-Quads text" do
       assert {:error, %Refusal{code: :REFUSED_UNPROVEN_EQUIVALENCE} = refusal} =
                AshR2RML.SPARQL.Local.query(:not_rdf_data, "SELECT * WHERE { ?s ?p ?o }")
 
-      assert refusal.detail =~ "could not execute"
+      assert refusal.detail =~ "expected a quad list or N-Quads text"
     end
 
     test "Mapping.validate refuses a relative inverse predicate" do

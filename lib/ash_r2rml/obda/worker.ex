@@ -4,7 +4,12 @@
 
 defmodule AshR2RML.OBDA.Worker do
   @moduledoc """
-  Bounded, stateless worker isolation for OBDA query evaluation.
+  Bounded, stateless worker isolation for BEAM-side OBDA work (`Ash.read/2` and quad
+  materialization in `AshR2RML.OBDA`).
+
+  WASM-backed GraphLaw calls (`AshR2RML.SPARQL.Local`, `AshR2RML.Delta`) go directly through
+  `AshR2RML.Graphlaw` -> `GraphlawEx.Pool`, which already enforces bounded
+  concurrency, queue shedding, fuel/memory caps, and instance recycling.
 
   `run/2` executes a zero-arity function in a monitored process capped by
   `max_heap_size` (kill on breach) and a wall-clock timeout. It never raises:
@@ -28,7 +33,9 @@ defmodule AshR2RML.OBDA.Worker do
   bound is refused at once with `:REFUSED_RESOURCE_BOUND` and spawns nothing. Admission is a
   lock-free compare-and-swap on an `:atomics` slot, so exactly `max_concurrent/0` callers of a
   burst are admitted. The guardian process acquires the slot and releases it once the worker is
-  gone, so a killed caller, a timeout or a heap kill frees it.
+  gone, so a killed caller, a timeout or a heap kill frees it. The caller also monitors the
+  guardian and releases through a shared once-flag on its `:DOWN`, so a guardian killed
+  externally (`:kill`) cannot leak the slot and a double release is impossible.
 
   ## Message protocol
 
@@ -59,6 +66,10 @@ defmodule AshR2RML.OBDA.Worker do
 
   @default_timeout_ms 5000
   @default_max_heap_words 10_000_000
+  # Hard ceilings: caller options and app env are clamped to these.
+  @max_timeout_ms 300_000
+  @max_heap_words_ceiling 100_000_000
+  @max_workers_ceiling 64
   @gate_key {__MODULE__, :gate}
   @cas_key {__MODULE__, :cas}
 
@@ -88,12 +99,20 @@ defmodule AshR2RML.OBDA.Worker do
           | {:error, Error.t()}
           | {:raised, :error | :exit | :throw, term(), Exception.stacktrace()}
   def call(fun, opts \\ []) when is_function(fun, 0) and is_list(opts) do
-    timeout = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
+    timeout = Keyword.get_lazy(opts, :timeout_ms, &default_timeout_ms/0)
     words = Keyword.get(opts, :max_heap_words, @default_max_heap_words)
 
     case validate(timeout, words) do
-      :ok -> do_run(fun, timeout, words)
+      :ok -> do_run(fun, min(timeout, @max_timeout_ms), min(words, @max_heap_words_ceiling))
       {:error, _} = error -> error
+    end
+  end
+
+  # Shares the pool's wall-clock budget; falls back to the historical 5000 ms.
+  defp default_timeout_ms do
+    case AshR2RML.Graphlaw.limits() do
+      %{timeout_ms: ms} when is_integer(ms) and ms > 0 -> ms
+      _ -> @default_timeout_ms
     end
   end
 
@@ -117,7 +136,11 @@ defmodule AshR2RML.OBDA.Worker do
     # The guardian acquires the slot, runs the worker and releases the slot, all on the caller's
     # behalf, so a caller killed at any point cannot leak the slot or orphan the worker.
     tag = make_ref()
-    {guardian, gref} = start_guardian(self(), fun, words, tag)
+    # Once-flag shared with the guardian: 0 = no slot yet, 1 = slot held, 2 = released/abandoned.
+    # If the guardian dies by any reason (including an untrappable :kill) the caller's :DOWN
+    # releases the slot through the flag; the exchange makes a double release impossible.
+    flag = :atomics.new(1, [])
+    {guardian, gref} = start_guardian(self(), fun, words, tag, flag)
 
     receive do
       {^tag, reply} ->
@@ -125,6 +148,7 @@ defmodule AshR2RML.OBDA.Worker do
         reply_outcome(reply, timeout, words)
 
       {:DOWN, ^gref, :process, ^guardian, reason} ->
+        release_once(flag)
         {:error, crash_error(:exit, reason)}
     after
       timeout ->
@@ -136,6 +160,7 @@ defmodule AshR2RML.OBDA.Worker do
             reply_outcome(reply, timeout, words)
 
           {:DOWN, ^gref, :process, ^guardian, reason} ->
+            release_once(flag)
             {:error, crash_error(:exit, reason)}
         end
     end
@@ -178,8 +203,33 @@ defmodule AshR2RML.OBDA.Worker do
   @spec max_concurrent() :: pos_integer()
   def max_concurrent do
     case Application.get_env(:ash_r2rml, :max_obda_workers) do
-      n when is_integer(n) and n > 0 -> n
+      n when is_integer(n) and n > 0 -> min(n, @max_workers_ceiling)
       _ -> min(max(4 * System.schedulers_online(), 16), 32)
+    end
+  end
+
+  @doc """
+  Per-request bounds resolved for `opts`: `:timeout_ms` defaults from
+  `GraphlawEx.WasmConfig.limits/1` (via `AshR2RML.Graphlaw.limits/1`) so OBDA and the pool
+  share one wall-clock budget; `:max_heap_words` defaults to the worker cap.
+  """
+  @spec limits(keyword()) :: %{timeout_ms: term(), max_heap_words: term()}
+  def limits(opts \\ []) when is_list(opts) do
+    %{
+      timeout_ms: clamp(Keyword.get(opts, :timeout_ms) || AshR2RML.Graphlaw.limits().timeout_ms, @max_timeout_ms),
+      max_heap_words: clamp(Keyword.get(opts, :max_heap_words) || @default_max_heap_words, @max_heap_words_ceiling)
+    }
+  end
+
+  defp clamp(n, ceiling) when is_integer(n) and n > ceiling, do: ceiling
+  defp clamp(n, _ceiling), do: n
+
+  @doc "Live count of in-flight OBDA workers (0 before the first call)."
+  @spec in_flight() :: non_neg_integer()
+  def in_flight do
+    case :persistent_term.get(@gate_key, nil) do
+      nil -> 0
+      counter -> :counters.get(counter, 1)
     end
   end
 
@@ -240,12 +290,22 @@ defmodule AshR2RML.OBDA.Worker do
   # The guardian is spawned unlinked from the caller (so nothing in it can kill the caller) and
   # monitored by it. It traps exits because the worker is linked to it: a guardian killed from
   # outside takes the worker down (fail-closed), while a worker death never kills the guardian.
-  defp start_guardian(parent, fun, words, tag) do
+  defp start_guardian(parent, fun, words, tag, flag) do
     callers = [parent | Process.get(:"$callers", [])]
-    :erlang.spawn_opt(fn -> guardian(parent, fun, words, tag, callers) end, [:monitor])
+
+    :erlang.spawn_opt(fn -> guardian(parent, fun, words, tag, callers, flag) end, [:monitor])
   end
 
-  defp guardian(parent, fun, words, tag, callers) do
+  # Releases the slot at most once per call: only the caller of the 1 -> 2 transition frees it.
+  defp release_once(flag) do
+    if :atomics.exchange(flag, 1, 2) == 1 do
+      release({gate(), :persistent_term.get(@gate_key)})
+    end
+
+    :ok
+  end
+
+  defp guardian(parent, fun, words, tag, callers, flag) do
     Process.flag(:trap_exit, true)
     pref = Process.monitor(parent)
 
@@ -254,26 +314,36 @@ defmodule AshR2RML.OBDA.Worker do
         send(parent, {tag, :full})
 
       {:ok, gate_ref} ->
-        guardian = self()
-
-        {worker, wref} =
-          :erlang.spawn_opt(
-            fn ->
-              Process.put(:"$callers", callers)
-              send(guardian, {tag, execute(fun)})
-            end,
-            [
-              :monitor,
-              :link,
-              max_heap_size: %{size: words, kill: true, error_logger: false}
-            ]
-          )
-
-        outcome = supervise(worker, wref, pref, tag)
-        release(gate_ref)
-        if outcome != :caller_gone, do: send(parent, {tag, outcome})
+        # Publish ownership; if the caller already abandoned the call (flag = 2) give it back.
+        if :atomics.compare_exchange(flag, 1, 0, 1) == :ok do
+          run_worker(parent, fun, words, tag, callers, pref, flag)
+        else
+          release(gate_ref)
+        end
     end
 
+    :ok
+  end
+
+  defp run_worker(parent, fun, words, tag, callers, pref, flag) do
+    guardian = self()
+
+    {worker, wref} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.put(:"$callers", callers)
+          send(guardian, {tag, execute(fun)})
+        end,
+        [
+          :monitor,
+          :link,
+          max_heap_size: %{size: words, kill: true, error_logger: false}
+        ]
+      )
+
+    outcome = supervise(worker, wref, pref, tag)
+    release_once(flag)
+    if outcome != :caller_gone, do: send(parent, {tag, outcome})
     :ok
   end
 

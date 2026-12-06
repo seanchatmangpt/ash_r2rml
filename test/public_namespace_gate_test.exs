@@ -67,10 +67,10 @@ defmodule AshR2RML.PublicNamespaceGateTest do
   # SPARQL protocol tests address network endpoints (loopback, documentation addresses, the
   # reserved .invalid TLD, interpolated hosts). An endpoint URL locates a service; it is not an
   # RDF term, so the namespace allowlist does not apply to it -- in these files only.
-  @endpoint_test_files ~w(test/sparql_protocol_hardening_test.exs test/sparql_private_network_test.exs
+  @endpoint_test_files ~w(
                           test/sparql_result_parity_test.exs test/refusal_codes_coverage_test.exs
                           test/refactor_w9_guard_tests_test.exs test/red_bounds_worker_test.exs
-                          test/red_protocol_opts_test.exs test/red_rescue_narrow_test.exs
+                          test/red_rescue_narrow_test.exs
                           test/red2_unbounded_materialization_test.exs
                           test/red2_domain_verifier_cycle_test.exs)
 
@@ -254,7 +254,7 @@ defmodule AshR2RML.PublicNamespaceGateTest do
     end
 
     refute foreign_scheme_exception?("lib/ash_r2rml/domain.ex")
-    assert foreign_scheme_exception?("test/sparql_protocol_hardening_test.exs")
+    assert foreign_scheme_exception?("test/sparql_result_parity_test.exs")
   end
 
   test "newly listed schemes are caught (non-vacuity)" do
@@ -282,7 +282,7 @@ defmodule AshR2RML.PublicNamespaceGateTest do
   end
 
   test "the endpoint host exemption is exact and scoped to endpoint files (non-vacuity)" do
-    endpoint_file = "test/sparql_protocol_hardening_test.exs"
+    endpoint_file = "test/sparql_result_parity_test.exs"
     http = "ht" <> "tp://"
 
     for host <- [

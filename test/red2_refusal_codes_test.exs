@@ -49,9 +49,12 @@ defmodule AshR2RML.Red2RefusalCodesTest do
       assert code != :REFUSED_UNSUPPORTED_SPARQL_FEATURE
     end
 
-    test "syntax error is not an equivalence refusal" do
-      assert {:error, %Refusal{code: code}} = Query.admit("SELECT WHERE {{{ not sparql")
-      assert code != :REFUSED_UNPROVEN_EQUIVALENCE
+    test "syntax error is an engine refusal, not an equivalence refusal" do
+      # Admission is lexical; the GraphLaw engine finds the syntax error at execution.
+      assert {:error, %Refusal{code: code}} =
+               AshR2RML.SPARQL.Local.query([], "SELECT WHERE {{{ not sparql")
+
+      assert code == :REFUSED_UNSUPPORTED_SPARQL_FEATURE
     end
   end
 

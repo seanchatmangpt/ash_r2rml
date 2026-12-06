@@ -7,8 +7,9 @@ defmodule AshR2RML.QueryBuilder.Modifiers do
   SPARQL solution modifiers (`ORDER BY`, `LIMIT`, `OFFSET`) parsed from the query text and
   applied to projected binding rows.
 
-  SPARQL.ex does not implement these modifiers, so `AshR2RML.OBDA` applies them itself.
-  Parsing is deliberately strict: a tail it cannot fully account for (`GROUP BY`, `HAVING`,
+  `AshR2RML.OBDA` does not call this module: the GraphLaw engine applies ORDER BY, LIMIT and
+  OFFSET (see `AshR2RML.QueryBuilder.Lowering`). `parse/1`, `check/1`, `run/2` and `compare/2`
+  are standalone helpers. Parsing is deliberately strict: a tail it cannot fully account for (`GROUP BY`, `HAVING`,
   `VALUES`, `ORDER BY` over a function call) yields `:unparsed` and the rows are left untouched.
 
   ## Examples
@@ -145,7 +146,6 @@ defmodule AshR2RML.QueryBuilder.Modifiers do
     end
   end
 
-  defp rank(%RDF.IRI{}), do: 0
   defp rank(v) when is_number(v) or is_struct(v, Decimal), do: 1
   defp rank(v) when is_binary(v), do: 2
   defp rank(_), do: 3

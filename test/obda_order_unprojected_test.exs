@@ -4,8 +4,8 @@
 
 defmodule AshR2RML.ObdaOrderUnprojectedTest do
   @moduledoc """
-  ORDER BY over a variable the SELECT does not project is refused loudly through
-  `AshR2RML.OBDA.query/3` (real `Ash.DataLayer.Ets` rows); it is never silently ignored.
+  ORDER BY over a variable the SELECT does not project is executed by the GraphLaw engine
+  through `AshR2RML.OBDA.query/3` (real `Ash.DataLayer.Ets` rows); it is never silently ignored.
   """
 
   use ExUnit.Case, async: false
@@ -78,24 +78,18 @@ defmodule AshR2RML.ObdaOrderUnprojectedTest do
   defp run(sparql),
     do: AshR2RML.OBDA.query(specs(), sparql, domain: Dom, authorize?: false, allow_unauthorized: true)
 
-  defp val(%RDF.Literal{} = l), do: RDF.Literal.value(l)
-  defp val(%{value: v}), do: v
-  defp val(v), do: v
+  defp names(result), do: Enum.map(result.bindings, & &1["name"])
 
-  defp names(result), do: Enum.map(result.bindings, &val(&1["name"]))
-
-  defp code_of({:error, %{code: code}}), do: code
-  defp code_of({:error, %{reason: code}}), do: code
-
-  test "ORDER BY an unprojected variable is refused, not ignored" do
-    result = run("SELECT ?name WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank } ORDER BY ?rank")
-
-    assert {:error, _} = result
-    assert code_of(result) == :REFUSED_UNSUPPORTED_SPARQL_FEATURE
+  test "ORDER BY an unprojected variable is honored by the engine, not ignored" do
+    assert {:ok, result} = run("SELECT ?name WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank } ORDER BY ?rank")
+    assert names(result) == ["bob", "alice", "carol"]
   end
 
-  test "DESC() over an unprojected variable is refused" do
-    assert {:error, _} = run("SELECT ?name WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank } ORDER BY DESC(?rank)")
+  test "DESC() over an unprojected variable is honored" do
+    assert {:ok, result} =
+             run("SELECT ?name WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank } ORDER BY DESC(?rank)")
+
+    assert names(result) == ["carol", "alice", "bob"]
   end
 
   test "ORDER BY a projected variable is honored" do
@@ -106,11 +100,5 @@ defmodule AshR2RML.ObdaOrderUnprojectedTest do
   test "SELECT * projects every variable so ORDER BY is honored" do
     assert {:ok, result} = run("SELECT * WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank } ORDER BY DESC(?rank)")
     assert names(result) == ["carol", "alice", "bob"]
-  end
-
-  test "check_order_projected/1 is pure" do
-    assert :ok = AshR2RML.OBDA.check_order_projected("SELECT ?a WHERE { ?s ?p ?a } ORDER BY ?a")
-    assert :ok = AshR2RML.OBDA.check_order_projected("SELECT ?a WHERE { ?s ?p ?a }")
-    assert {:error, _} = AshR2RML.OBDA.check_order_projected("SELECT ?a WHERE { ?s ?p ?a . ?s ?q ?b } ORDER BY ?b")
   end
 end

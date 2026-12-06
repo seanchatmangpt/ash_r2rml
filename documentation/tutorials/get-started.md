@@ -157,7 +157,7 @@ AshR2RML.Subject.from_iri(MyApp.Widget, iri)
 #=> {:ok, %{id: "a b"}}
 
 AshR2RML.Subject.from_iri(MyApp.Widget, "urn:sha256:00")
-#=> {:error, %AshR2RML.Refusal{code: :REFUSED_INVALID_TERM_MAP}}
+#=> {:error, %AshR2RML.Refusal{code: :REFUSED_INVALID_SUBJECT_IRI}}
 ```
 
 The first argument may also be a `%AshR2RML.Mapping.Resource{}`.

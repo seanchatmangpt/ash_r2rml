@@ -73,10 +73,11 @@ AshR2RML.Subject.from_iri(mapping, "http://ex.org/p/a%20b")
 
 - `to_iri/2` takes a struct, map or keyword list. Values are percent-encoded with
   `URI.encode/2` and `URI.char_unreserved?/1`, the same encoding `OBDA.InMemory` uses. A
-  missing or nil template field refuses with `:REFUSED_INVALID_TERM_MAP`.
-- `from_iri/2` inverts the template. It refuses templates with adjacent placeholders, IRIs
-  that do not match the template, malformed percent-encoding, and any capture that does not
-  re-encode to the same IRI.
+  missing or nil template field refuses with `:REFUSED_MISSING_SUBJECT_KEY`.
+- `from_iri/2` inverts the template. It refuses templates with adjacent placeholders
+  (`:REFUSED_NON_INVERTIBLE_TEMPLATE`), IRIs that do not match the template
+  (`:REFUSED_INVALID_SUBJECT_IRI`), malformed percent-encoding, and any capture that does not
+  re-encode to the same IRI. A non-string IRI refuses with `:REFUSED_INVALID_TERM_MAP`.
 - A non-template subject strategy refuses with `:UNSUPPORTED_TERM_TYPE`.
 - `iri_only?/1` and `check_iri_only/1` return false or `:UNSUPPORTED_TERM_TYPE` when the
   subject, an object map or a reference uses a blank-node term type.

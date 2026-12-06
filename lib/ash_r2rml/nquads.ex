@@ -76,6 +76,55 @@ defmodule AshR2RML.NQuads do
     end
   end
 
+  @doc """
+  Serializes `quads` and runs the engine's `canonical` op (RDFC-1.0), returning a typed
+  `GraphlawEx.Result.Canonical`. Needs the supervised `GraphlawEx.Pool`; `graphlaw_opts`
+  (e.g. `lease:`) is forwarded to `AshR2RML.Graphlaw.run/3`.
+  """
+  @spec canonicalize([quad()], keyword()) ::
+          {:ok, GraphlawEx.Result.Canonical.t()} | {:error, Refusal.t() | AshR2RML.Error.t()}
+  def canonicalize(quads, opts \\ []) when is_list(quads) and is_list(opts) do
+    with {:ok, text} <- serialize(quads, opts),
+         {:ok, result} <-
+           AshR2RML.Graphlaw.run("canonical", %{"data" => %{"text" => text}}, graphlaw_opts(opts)) do
+      {:ok, typed(result, GraphlawEx.Result.Canonical)}
+    end
+  end
+
+  @doc """
+  Serializes `quads` and runs the engine's `parse` op over them as `nquads`, returning a typed
+  `GraphlawEx.Result.Parse` (quad count and content id).
+  """
+  @spec parse([quad()], keyword()) ::
+          {:ok, GraphlawEx.Result.Parse.t()} | {:error, Refusal.t() | AshR2RML.Error.t()}
+  def parse(quads, opts \\ []) when is_list(quads) and is_list(opts) do
+    with {:ok, text} <- serialize(quads, opts),
+         {:ok, result} <-
+           AshR2RML.Graphlaw.run("parse", %{"text" => text, "dialect" => "nquads"}, graphlaw_opts(opts)) do
+      {:ok, typed(result, GraphlawEx.Result.Parse)}
+    end
+  end
+
+  @doc """
+  Serializes `quads` and runs the engine's `convert` op to dialect `to` (e.g. `"turtle"`),
+  returning a typed `GraphlawEx.Result.Convert`.
+  """
+  @spec convert([quad()], String.t(), keyword()) ::
+          {:ok, GraphlawEx.Result.Convert.t()} | {:error, Refusal.t() | AshR2RML.Error.t()}
+  def convert(quads, to, opts \\ []) when is_list(quads) and is_binary(to) and is_list(opts) do
+    with {:ok, text} <- serialize(quads, opts),
+         {:ok, result} <-
+           AshR2RML.Graphlaw.run("convert", %{"text" => text, "to" => to}, graphlaw_opts(opts)) do
+      {:ok, typed(result, GraphlawEx.Result.Convert)}
+    end
+  end
+
+  defp graphlaw_opts(opts), do: Keyword.get(opts, :graphlaw_opts, [])
+
+  defp typed(%mod{} = result, mod), do: result
+  defp typed(map, mod) when is_map(map), do: mod.from_map(map)
+  defp typed(other, mod), do: mod.from_map(other)
+
   defp check_bound(quads, opts) do
     AshR2RML.MaterializationBound.check(:nquads, "quad", length(quads), quads, opts)
   end

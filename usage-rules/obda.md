@@ -11,7 +11,7 @@ AshR2RML.OBDA.query/3   (Worker: timeout + heap bound, telemetry, digest)
    ↓
 AshR2RML.OBDA.InMemory  (Ash.read/2: policies, tenancy, field redaction apply)
    ↓
-RDF.Graph → AshR2RML.SPARQL.Local → AshR2RML.OBDA.Result
+native triples → AshR2RML.SPARQL.Local (GraphLaw engine wrapper via `AshR2RML.Graphlaw`) → AshR2RML.OBDA.Result
 ```
 
 ## Bounded envelope: `AshR2RML.OBDA.query/3`
@@ -49,7 +49,7 @@ Bounds:
 
 Other refusal codes `OBDA.query/3` emits: `REFUSED_UNSUPPORTED_SPARQL_FEATURE`, `REFUSED_UNAUTHORIZED`, `REFUSED_MISSING_TENANT`, `REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION`, `REFUSED_READ_FAILED`, `REFUSED_WORKER_CRASHED`. Failures return `{:error, %AshR2RML.Error{}}` (or `%AshR2RML.Refusal{}`); `AshR2RML.Error.retryable?/1` is true only for read failure, timeout and worker crash. Telemetry: `[:ash_r2rml, :obda, :query, :start | :stop | :exception]`.
 
-`pushdown: false` forces a full read instead of the default root-resource pushdown of simple FILTER, ORDER BY and LIMIT/OFFSET. An ORDER BY variable not in the SELECT list is refused.
+`pushdown:` is accepted and ignored: FILTER, ORDER BY and LIMIT/OFFSET are evaluated by the GraphLaw engine; only constant-subject narrowing reads fewer rows. `max_heap_words` does not bound refc binaries. An ORDER BY variable not in the SELECT list is refused.
 
 ## Lower-level API: `InMemory`
 

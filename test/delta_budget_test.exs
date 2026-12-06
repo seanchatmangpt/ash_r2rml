@@ -9,8 +9,8 @@ defmodule AshR2RML.DeltaBudgetTest do
 
   Chicago-style: real `Ash.DataLayer.Ets` rows (dedicated private table, so the row
   count per tier is exact -- no cross-test pollution), real `Ash.create!`/`Ash.read!`,
-  real `materialize_many/2`, real `AshR2RML.Delta.diff/2` with its real SHA-256
-  digest. `:timer.tc` measurements; no Benchee (this suite asserts budgets
+  real `materialize_many/2`, real `AshR2RML.Delta.diff/2` with its real blake3
+  digest (GraphlawEx pool). `:timer.tc` measurements; no Benchee (this suite asserts budgets
   directly rather than benchmarking).
 
   Budget law (per the loops-of-loops spec): measure, print, assert. The 20 ms spec
@@ -88,10 +88,10 @@ defmodule AshR2RML.DeltaBudgetTest do
     %{mapping: mapping}
   end
 
-  @rdf_type RDF.iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
-  @class_iri RDF.iri("https://schema.org/Thing")
-  @name_iri RDF.iri("https://schema.org/name")
-  @version_iri RDF.iri("https://schema.org/version")
+  @rdf_type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+  @class_iri {:iri, "https://schema.org/Thing"}
+  @name_iri "https://schema.org/name"
+  @version_iri "https://schema.org/version"
 
   test "diff computes the exact triple-set algebra over real materializations", %{mapping: mapping} do
     seed(3, "v0")
@@ -117,27 +117,27 @@ defmodule AshR2RML.DeltaBudgetTest do
     {:ok, new_graph} = InMemory.materialize(BudgetEntity, mapping, domain: BudgetDomain)
     delta = Delta.diff(old_graph, new_graph)
 
-    subject = fn row -> RDF.iri("urn:uuid:#{row.id}") end
+    subject = fn row -> "urn:uuid:#{row.id}" end
 
     # added: the created row's full triple set + the updated row's new name triple
     assert {subject.(created), @rdf_type, @class_iri} in delta.added
-    assert {subject.(created), @name_iri, RDF.literal("row-created")} in delta.added
-    assert {subject.(created), @version_iri, RDF.literal("v0")} in delta.added
-    assert {subject.(updated), @name_iri, RDF.literal("row-updated-v1")} in delta.added
+    assert {subject.(created), @name_iri, {:literal, "row-created"}} in delta.added
+    assert {subject.(created), @version_iri, {:literal, "v0"}} in delta.added
+    assert {subject.(updated), @name_iri, {:literal, "row-updated-v1"}} in delta.added
     assert length(delta.added) == 4
 
     # removed: the destroyed row's full triple set + the updated row's old name triple
     assert {subject.(destroyed), @rdf_type, @class_iri} in delta.removed
-    assert {subject.(destroyed), @name_iri, RDF.literal("row-000001")} in delta.removed
-    assert {subject.(destroyed), @version_iri, RDF.literal("v0")} in delta.removed
-    assert {subject.(updated), @name_iri, RDF.literal("row-000002")} in delta.removed
+    assert {subject.(destroyed), @name_iri, {:literal, "row-000001"}} in delta.removed
+    assert {subject.(destroyed), @version_iri, {:literal, "v0"}} in delta.removed
+    assert {subject.(updated), @name_iri, {:literal, "row-000002"}} in delta.removed
     assert length(delta.removed) == 4
 
     # unchanged: kept row's 3 triples + updated row's type and version = 5
     assert delta.unchanged_count == 5
 
     assert delta.root_digest == Delta.root_digest(new_graph)
-    assert String.starts_with?(delta.root_digest, "sha256:")
+    assert String.starts_with?(delta.root_digest, "blake3:")
 
     # Deterministic: same inputs, byte-identical delta.
     assert Delta.diff(old_graph, new_graph) == delta
@@ -151,7 +151,7 @@ defmodule AshR2RML.DeltaBudgetTest do
 
     assert delta.added == []
     assert delta.removed == []
-    assert delta.unchanged_count == RDF.Graph.triples(graph) |> length()
+    assert delta.unchanged_count == MapSet.size(graph)
     assert delta.root_digest == Delta.root_digest(graph)
   end
 
@@ -166,10 +166,10 @@ defmodule AshR2RML.DeltaBudgetTest do
       |> Ash.Changeset.for_create(:create, %{name: "delta-wired", version: "v1"}, domain: BudgetDomain)
       |> Ash.create!(domain: BudgetDomain)
 
-    assert {:ok, %RDF.Graph{} = plain} =
+    assert {:ok, %MapSet{} = plain} =
              InMemory.materialize_many([{BudgetEntity, mapping}], domain: BudgetDomain)
 
-    assert {:ok, %{graph: %RDF.Graph{} = graph, delta: delta}} =
+    assert {:ok, %{graph: %MapSet{} = graph, delta: delta}} =
              InMemory.materialize_many([{BudgetEntity, mapping}],
                domain: BudgetDomain,
                previous_graph: old_graph
@@ -180,7 +180,7 @@ defmodule AshR2RML.DeltaBudgetTest do
 
     # added: exactly the created row's 3 triples; nothing removed.
     assert length(delta.added) == 3
-    assert {RDF.iri("urn:uuid:#{created.id}"), @name_iri, RDF.literal("delta-wired")} in delta.added
+    assert {"urn:uuid:#{created.id}", @name_iri, {:literal, "delta-wired"}} in delta.added
     assert delta.removed == []
     assert delta.root_digest == Delta.root_digest(graph)
   end

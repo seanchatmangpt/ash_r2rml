@@ -18,7 +18,6 @@ defmodule AshR2RML.SPARQLQueryModuleTest do
     assert q.source == @select
     assert q.form == :select
     assert q.sha256 == sha(@select)
-    assert %SPARQL.Query{} = q.parsed
   end
 
   test "admit/1 of ASK text yields :ask form" do
@@ -36,14 +35,12 @@ defmodule AshR2RML.SPARQLQueryModuleTest do
     assert {:ok, ^q} = Query.admit(q)
   end
 
-  test "admit/1 accepts a parsed SPARQL.Query and keeps its query_string" do
-    parsed = SPARQL.Query.new(@select)
-    assert {:ok, %Query{} = q} = Query.admit(parsed)
-    assert q.source == parsed.query_string
-    assert q.sha256 == sha(parsed.query_string)
+  test "admit/1 reads the form after comments and the PREFIX prologue" do
+    text = "# note\nPREFIX s: <https://schema.org/>\nASK { ?s s:name ?o }"
+    assert {:ok, %Query{form: :ask, source: ^text}} = Query.admit(text)
   end
 
-  test "admit/1 refuses garbage text with a typed refusal" do
+  test "admit/1 refuses text with no query form with a typed refusal" do
     assert {:error, %Refusal{code: :REFUSED_UNSUPPORTED_SPARQL_FEATURE}} =
              Query.admit("THIS IS NOT SPARQL {{{")
   end

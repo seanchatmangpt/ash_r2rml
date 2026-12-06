@@ -23,6 +23,7 @@ concurrency:
 
 env:
   SUBJECT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  ASH_R2RML_GRAPHLAW_EX_PATH: ${{ github.workspace }}/_graphlaw/graphlaw_ex
 
 jobs:
   release-security:
@@ -34,6 +35,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ env.SUBJECT_SHA }}
+          persist-credentials: false
+
+      # Sibling checkout so the graphlaw_ex path dep resolves (SWAP_TO_HEX_ON_RELEASE in mix.exs).
+      - name: Checkout graphlaw (graphlaw_ex path dependency)
+        uses: actions/checkout@v7
+        with:
+          repository: seanchatmangpt/graphlaw
+          path: _graphlaw
           persist-credentials: false
 
       - name: Assert exact subject identity
@@ -61,6 +70,9 @@ jobs:
       - name: Verify dependency lock is deterministic
         run: git diff --exit-code -- mix.lock
 
+      - name: Fetch graphlaw WASM artifact
+        run: mix graphlaw_ex.fetch
+
       - name: Check formatting
         run: mix format --check-formatted
 
@@ -81,6 +93,10 @@ jobs:
           mkdir -p receipt
           actual="$(git rev-parse HEAD)"
           package="$(find . -maxdepth 1 -type f -name '*.tar' -printf '%f\n' | sort | head -n1 || true)"
+          if [[ -z "$package" ]]; then
+            echo "::error title=REFUSED:PACKAGE_MISSING::no *.tar Hex package found after hex.build"
+            exit 1
+          fi
           cat > receipt/release-court.json <<JSON
           {
             "subject_sha": "$actual",
@@ -102,5 +118,5 @@ jobs:
           path: |
             receipt/release-court.json
             *.tar
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

@@ -12,6 +12,7 @@ defmodule AshR2RML.OBDA.Result do
   * `stats` -- `%{rows_read, triples_emitted, duration_us, resources_pruned_by_policy}`.
   * `quads` -- canonically sorted quad view of `triples`; see `quads/1`. Unset (`[]`) unless
     populated by the producer; `quads/1` derives it from `triples` on demand.
+  * `limits` -- the per-request bounds the query ran under (`t:limits/0`); not part of the digest.
   * `digest` -- lowercase hex SHA-256 over the rendered R2RML Turtle, the SPARQL bytes and
     the canonical result rows; identical inputs yield an identical digest.
 
@@ -46,11 +47,20 @@ defmodule AshR2RML.OBDA.Result do
           quads: [map()],
           kind: :bindings | :boolean | :rdf | nil,
           stats: stats(),
-          digest: String.t()
+          digest: String.t(),
+          limits: limits() | nil
+        }
+
+  @typedoc "The per-request bounds the query ran under (resolved defaults, `nil` = module default)."
+  @type limits :: %{
+          timeout_ms: pos_integer(),
+          max_heap_words: pos_integer(),
+          max_rows: pos_integer() | nil,
+          max_triples: pos_integer() | nil
         }
 
   @enforce_keys [:digest, :stats]
-  defstruct bindings: [], triples: [], quads: [], kind: nil, stats: nil, digest: nil
+  defstruct bindings: [], triples: [], quads: [], kind: nil, stats: nil, digest: nil, limits: nil
 
   @doc """
   Canonically sorted quads for a result. Uses `quads` when populated; otherwise lifts each

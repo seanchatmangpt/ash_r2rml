@@ -74,7 +74,81 @@ defmodule AshR2RML.R2RML do
     end
   end
 
-  defp render_bundle(%Bundle{resources: resources}) do
+  @doc """
+  Renders `source` to R2RML Turtle, then runs the engine's `parse` op over it as `turtle`.
+  Returns `{:ok, turtle, %GraphlawEx.Result.Parse{}}` when the engine accepts the output.
+  Needs the supervised `GraphlawEx.Pool`; `opts[:graphlaw_opts]` is forwarded.
+  """
+  @spec render_parsed(Bundle.t() | Resource.t() | module() | [module()], keyword()) ::
+          {:ok, String.t(), GraphlawEx.Result.Parse.t()} | {:error, term()}
+  def render_parsed(source, opts \\ []) when is_list(opts) do
+    with {:ok, turtle} <- render(source),
+         {:ok, result} <-
+           AshR2RML.Graphlaw.run(
+             "parse",
+             %{"text" => turtle, "dialect" => "turtle"},
+             Keyword.get(opts, :graphlaw_opts, [])
+           ) do
+      {:ok, turtle, typed_parse(result)}
+    end
+  end
+
+  @doc """
+  Renders `source` to R2RML Turtle and converts it to dialect `to` via the engine's `convert` op,
+  returning a typed `GraphlawEx.Result.Convert`.
+  """
+  @spec render_as(Bundle.t() | Resource.t() | module() | [module()], String.t(), keyword()) ::
+          {:ok, GraphlawEx.Result.Convert.t()} | {:error, term()}
+  def render_as(source, to, opts \\ []) when is_binary(to) and is_list(opts) do
+    with {:ok, turtle} <- render(source),
+         {:ok, result} <-
+           AshR2RML.Graphlaw.run(
+             "convert",
+             %{"text" => turtle, "to" => to},
+             Keyword.get(opts, :graphlaw_opts, [])
+           ) do
+      {:ok, typed_convert(result)}
+    end
+  end
+
+  defp typed_parse(%GraphlawEx.Result.Parse{} = r), do: r
+  defp typed_parse(other), do: GraphlawEx.Result.Parse.from_map(other)
+  defp typed_convert(%GraphlawEx.Result.Convert{} = r), do: r
+  defp typed_convert(other), do: GraphlawEx.Result.Convert.from_map(other)
+
+  # IRIs are interpolated into `<...>` Turtle; any character outside the IRIREF production
+  # (controls, space, `<>"{}|\^` and backtick) would let a value break out of the term.
+  # Returns the IRI unchanged, or throws a typed refusal that `render_bundle/1` converts to
+  # `{:error, %AshR2RML.Refusal{}}`.
+  @doc false
+  def iri!(iri) when is_binary(iri) do
+    if not String.valid?(iri) or Regex.match?(~r/[\x00-\x20\x7f<>"{}|\\^`]/u, iri) do
+      throw({:iri_refused, iri_refusal(iri)})
+    else
+      iri
+    end
+  end
+
+  def iri!(other), do: throw({:iri_refused, iri_refusal(other)})
+
+  defp iri_refusal(iri) do
+    Refusal.new(
+      :REFUSED_INVALID_TERM_MAP,
+      :renderer,
+      "IRI contains characters illegal in a Turtle IRIREF",
+      %{iri: iri}
+    )
+  end
+
+  # Exposed for tests only: renders without `Terms.validate/1`, so `iri!/1` is the sole guard.
+  @doc false
+  def render_bundle(%Bundle{} = bundle) do
+    do_render_bundle(bundle)
+  catch
+    {:iri_refused, %Refusal{} = refusal} -> {:error, refusal}
+  end
+
+  defp do_render_bundle(%Bundle{resources: resources}) do
     by_resource = Map.new(resources, &{&1.ash_resource, &1})
 
     with {:ok, base_maps} <- collect(resources, &render_resource(&1, by_resource)),
@@ -127,7 +201,7 @@ defmodule AshR2RML.R2RML do
         subject = render_subject(resource)
 
         {:ok,
-         "<#{triples_map_name(resource)}> a rr:TriplesMap ;\n" <>
+         "<#{iri!(triples_map_name(resource))}> a rr:TriplesMap ;\n" <>
            "  rr:logicalTable [ #{render_logical_table(resource.logical_table)} ] ;\n" <>
            "  rr:subjectMap [ #{subject} ]" <>
            predicate_suffix(property_maps ++ ref_maps) <>
@@ -147,7 +221,7 @@ defmodule AshR2RML.R2RML do
     subject = resource.subject_map
 
     ([render_subject_term_map(subject)] ++
-       Enum.map(resource.class_iris, &"rr:class <#{&1}>") ++
+       Enum.map(resource.class_iris, &"rr:class <#{iri!(&1)}>") ++
        render_term_type(subject.term_type, :subject) ++
        Enum.flat_map(resource.graph_maps ++ subject.graph_maps, &render_graph_map/1))
     |> Enum.join("; ")
@@ -163,7 +237,7 @@ defmodule AshR2RML.R2RML do
 
     graph_terms = Enum.flat_map(mapping.graph_maps ++ object.graph_maps, &render_graph_map/1)
 
-    "  rr:predicateObjectMap [ rr:predicate <#{mapping.predicate_iri}>; " <>
+    "  rr:predicateObjectMap [ rr:predicate <#{iri!(mapping.predicate_iri)}>; " <>
       "rr:objectMap [ #{Enum.join(object_terms, "; ")} ]" <>
       pom_graph_suffix(graph_terms) <>
       " ]"
@@ -172,11 +246,11 @@ defmodule AshR2RML.R2RML do
   defp render_reference(%ReferenceObjectMap{} = reference, by_resource) do
     with {:ok, parent} <- fetch_parent(reference, by_resource) do
       joins = Enum.map(reference.joins, &render_join/1)
-      object_terms = ["rr:parentTriplesMap <#{triples_map_name(parent)}>" | joins]
+      object_terms = ["rr:parentTriplesMap <#{iri!(triples_map_name(parent))}>" | joins]
       graphs = Enum.flat_map(reference.graph_maps, &render_graph_map/1)
 
       {:ok,
-       "  rr:predicateObjectMap [ rr:predicate <#{reference.predicate_iri}>; " <>
+       "  rr:predicateObjectMap [ rr:predicate <#{iri!(reference.predicate_iri)}>; " <>
          "rr:objectMap [ #{Enum.join(object_terms, "; ")} ]" <>
          pom_graph_suffix(graphs) <>
          " ]"}
@@ -200,11 +274,11 @@ defmodule AshR2RML.R2RML do
       graphs = Enum.flat_map(reference.graph_maps, &render_graph_map/1)
 
       body =
-        "<#{id}> a rr:TriplesMap ;\n" <>
+        "<#{iri!(id)}> a rr:TriplesMap ;\n" <>
           "  rr:logicalTable [ #{render_logical_table(logical_table)} ] ;\n" <>
           "  rr:subjectMap [ #{bridge_subject} ] ;\n" <>
-          "  rr:predicateObjectMap [ rr:predicate <#{reference.predicate_iri}>; " <>
-          "rr:objectMap [ rr:parentTriplesMap <#{triples_map_name(parent)}>; #{render_join(destination_join)} ]" <>
+          "  rr:predicateObjectMap [ rr:predicate <#{iri!(reference.predicate_iri)}>; " <>
+          "rr:objectMap [ rr:parentTriplesMap <#{iri!(triples_map_name(parent))}>; #{render_join(destination_join)} ]" <>
           pom_graph_suffix(graphs) <>
           " ] .\n"
 
@@ -230,11 +304,11 @@ defmodule AshR2RML.R2RML do
       graphs = Enum.flat_map(reference.graph_maps, &render_graph_map/1)
 
       body =
-        "<#{id}> a rr:TriplesMap ;\n" <>
+        "<#{iri!(id)}> a rr:TriplesMap ;\n" <>
           "  rr:logicalTable [ #{render_logical_table(logical_table)} ] ;\n" <>
           "  rr:subjectMap [ #{inverse_subject} ] ;\n" <>
-          "  rr:predicateObjectMap [ rr:predicate <#{reference.inverse_predicate}>; " <>
-          "rr:objectMap [ rr:parentTriplesMap <#{triples_map_name(resource)}>; #{render_join(source_join)} ]" <>
+          "  rr:predicateObjectMap [ rr:predicate <#{iri!(reference.inverse_predicate)}>; " <>
+          "rr:objectMap [ rr:parentTriplesMap <#{iri!(triples_map_name(resource))}>; #{render_join(source_join)} ]" <>
           pom_graph_suffix(graphs) <>
           " ] .\n"
 
@@ -253,11 +327,11 @@ defmodule AshR2RML.R2RML do
       graphs = Enum.flat_map(reference.graph_maps, &render_graph_map/1)
 
       body =
-        "<#{id}> a rr:TriplesMap ;\n" <>
+        "<#{iri!(id)}> a rr:TriplesMap ;\n" <>
           "  rr:logicalTable [ #{render_logical_table(parent.logical_table)} ] ;\n" <>
           "  rr:subjectMap [ #{render_subject(parent)} ] ;\n" <>
-          "  rr:predicateObjectMap [ rr:predicate <#{reference.inverse_predicate}>; " <>
-          "rr:objectMap [ rr:parentTriplesMap <#{triples_map_name(resource)}>; " <>
+          "  rr:predicateObjectMap [ rr:predicate <#{iri!(reference.inverse_predicate)}>; " <>
+          "rr:objectMap [ rr:parentTriplesMap <#{iri!(triples_map_name(resource))}>; " <>
           Enum.map_join(reversed_joins, "; ", &render_join/1) <>
           " ]" <>
           pom_graph_suffix(graphs) <>
@@ -451,13 +525,13 @@ defmodule AshR2RML.R2RML do
     do: "rr:column #{literal(value)}"
 
   defp render_subject_term_map(%SubjectMap{strategy: :constant, value: value}),
-    do: "rr:constant <#{value}>"
+    do: "rr:constant <#{iri!(value)}>"
 
   defp render_subject_term_map(%SubjectMap{strategy: :blank_node, value: value}),
     do: "rr:template #{literal(value)}"
 
   defp render_object_term_map(%ObjectMap{strategy: :constant, term_type: :iri, value: value}),
-    do: "rr:constant <#{value}>"
+    do: "rr:constant <#{iri!(value)}>"
 
   defp render_object_term_map(%ObjectMap{strategy: :constant, term_type: :literal, language: language, value: value})
        when is_binary(language),
@@ -470,7 +544,7 @@ defmodule AshR2RML.R2RML do
          value: value
        })
        when is_binary(datatype),
-       do: "rr:constant #{literal(value)}^^<#{datatype}>"
+       do: "rr:constant #{literal(value)}^^<#{iri!(datatype)}>"
 
   defp render_object_term_map(%ObjectMap{strategy: :constant, term_type: :literal, value: value}),
     do: "rr:constant #{literal(value)}"
@@ -490,7 +564,7 @@ defmodule AshR2RML.R2RML do
     do: ["rr:language #{literal(language)}"]
 
   defp render_object_datatype(%ObjectMap{datatype: %{rdf_datatype: iri}}) when is_binary(iri),
-    do: ["rr:datatype <#{iri}>"]
+    do: ["rr:datatype <#{iri!(iri)}>"]
 
   defp render_object_datatype(_), do: []
 
@@ -506,7 +580,7 @@ defmodule AshR2RML.R2RML do
   defp render_term_type(:blank_node, _scope), do: ["rr:termType rr:BlankNode"]
 
   defp render_graph_map(%GraphMap{strategy: :constant, value: value}),
-    do: ["rr:graph <#{value}>"]
+    do: ["rr:graph <#{iri!(value)}>"]
 
   defp render_graph_map(%GraphMap{strategy: :template, value: value}),
     do: ["rr:graphMap [ rr:template #{literal(value)} ]"]

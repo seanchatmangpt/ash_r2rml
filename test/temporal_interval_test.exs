@@ -137,8 +137,8 @@ defmodule AshR2RML.TemporalIntervalTest do
 
     assert [row] = obs.bindings
     assert row["s"] == "urn:uuid:#{ev.id}"
-    assert row["b"] == ~U[2026-01-02 03:04:05Z]
-    assert row["e"] == ~U[2026-02-03 04:05:06Z]
+    assert row["b"] == "2026-01-02T03:04:05Z"
+    assert row["e"] == "2026-02-03T04:05:06Z"
   end
 
   test "nil end is an open interval: no hasEnd triple, hasBeginning intact" do
@@ -150,7 +150,7 @@ defmodule AshR2RML.TemporalIntervalTest do
 
     assert {:ok, begins} = query(fix, "SELECT ?b WHERE { ?s <#{@begin_iri}> ?b }")
     assert [%{"b" => b}] = begins.bindings
-    assert b == ~U[2026-05-06 07:08:09Z]
+    assert b == "2026-05-06T07:08:09Z"
   end
 
   test "nil start emits no hasBeginning triple" do

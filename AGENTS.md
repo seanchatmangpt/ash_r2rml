@@ -49,6 +49,14 @@ Do not change without a CHANGELOG "Unreleased" entry: deterministic R2RML Turtle
 N-Quads (`AshR2RML.NQuads`), invertible subject codec (`AshR2RML.Subject`), and the
 `AshR2RML.OBDA.Result` digest framing (length-prefixed r2rml, sparql, bindings).
 
+## graphlaw_ex wiring
+
+Engine access goes through `AshR2RML.Graphlaw` (typed ops, `GraphlawEx.Pool`); failures are
+`AshR2RML.Error`. Publication needs a lease (`Security.authorize_publication/3`, policy
+`:required` by default) and honors the kill-switch. The `graphlaw_ex` dep is a relative path dep
+(`../graphlaw/graphlaw_ex`, or `ASH_R2RML_GRAPHLAW_EX_PATH`) unless `ASH_R2RML_HEX_DEPS=1`
+selects the Hex requirement; agents never edit `mix.lock` or `priv/graphlaw.pins`. Details: `usage-rules/graphlaw.md`.
+
 ## Work / verification
 
 Follow `parse → orient → resolve → materialize → read doctrine → inspect → admit/refuse → diagnose/repair → construct → actuate → receipt → replay → standing`. Prefer the existing lawful path and smallest coherent diff. No fabricated evidence, weakened tests, acceptance mocks for real DB/OBDA claims, unrelated refactors, or unresolved production placeholders.
@@ -129,7 +137,7 @@ declares named SPARQL queries (see `lib/ash_r2rml/resource.ex`).
 
 - **`AshR2RML.OBDA.InMemory`** materializes resources from any real Ash data layer reachable by
   `Ash.read!/2` into a real `RDF.Graph`, after `sanitize_in_memory_mapping/2` closes derived-field
-  disclosure, then runs full SPARQL (`SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE`) through `AshR2RML.SPARQL.Local`/`SPARQL.ex`.
+  disclosure, then runs full SPARQL (`SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE`) through `AshR2RML.SPARQL.Local` (a wrapper over the GraphLaw engine via `AshR2RML.Graphlaw`).
   Supports `materialize_many/2`/`query_many/3` for cross-resource joins via `reference_object_maps`,
   including composite-key (multi-column) `rr:joinCondition`s; a `:join_table` many-to-many shape is an explicit typed refusal, not a silent omission.
   `allow_sensitive: true` opts into materializing `sensitive?: true` attributes; the default refuses instead.
@@ -170,19 +178,12 @@ fail closed with a typed refusal:
 hashes use `AshR2RML.SPARQL.Result.hash_rows/1` (multiset-normalized, deterministic term
 encoding, SHA-256 hex).
 
-### SPARQL.Protocol private-network guard
-
-`AshR2RML.SPARQL.Protocol.query/3` accepts only `http`/`https` endpoints with a host, and
-refuses private-network hosts with `REFUSED_INVALID_FEDERATION_ENVIRONMENT` unless
-`allow_private_network: true` (default `false`). Other options: `:timeout`, `:max_rows`.
-
 ### Typed refusal codes
 
 `REFUSED_INVALID_CLASS_IRI`, `REFUSED_MISSING_SUBJECT_MAP`, `REFUSED_NON_UNIQUE_SEMANTIC_IDENTITY`,
 `REFUSED_UNMAPPED_DATATYPE`, `REFUSED_AMBIGUOUS_RELATIONSHIP`, `REFUSED_INVALID_JOIN_CONDITION`,
 `REFUSED_RELATIONSHIP_WITHOUT_PREDICATE`, `REFUSED_R2RML_JOIN_WITHOUT_IDENTITY`,
-`REFUSED_UNPROVEN_EQUIVALENCE`, `REFUSED_UNSUPPORTED_SPARQL_FEATURE`,
-`REFUSED_INVALID_FEDERATION_ENVIRONMENT`, plus `:UNSUPPORTED_TERM_TYPE` (unprefixed).
+`REFUSED_UNPROVEN_EQUIVALENCE`, `REFUSED_UNSUPPORTED_SPARQL_FEATURE`, plus `:UNSUPPORTED_TERM_TYPE` (unprefixed).
 
 Mapping-shape codes: `REFUSED_INVALID_LOGICAL_TABLE`, `REFUSED_UNKNOWN_ATTRIBUTE`,
 `REFUSED_INVALID_TERM_MAP`, `REFUSED_INVALID_GRAPH_MAP`, `REFUSED_NON_LITERAL_DATATYPE`,

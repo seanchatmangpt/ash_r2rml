@@ -18,7 +18,8 @@ defmodule Mix.Tasks.AshR2rml.Render do
     * `-o`, `--output PATH` - write the Turtle to `PATH`; stdout stays empty
     * `--no-compile` - skip compilation and render from the already-built project
 
-  Compiler output is silenced so stdout carries only Turtle.
+  Compiler output is silenced so stdout carries only Turtle. Run `mix ash_r2rml.verify_pins`
+  to confirm the graphlaw_ex surface (MANIFEST + capability registry digests) matches the pins.
   """
   use Mix.Task
 

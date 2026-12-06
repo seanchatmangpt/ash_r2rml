@@ -122,7 +122,7 @@ defmodule AshR2RML.OBDA.InMemoryRowPolicyTenantTest do
   defp subjects(observation), do: observation.rows |> Enum.map(&to_string(&1["s"])) |> Enum.sort()
 
   defp subjects_of_graph(graph) do
-    graph |> RDF.Graph.triples() |> Enum.map(fn {s, _p, _o} -> to_string(s) end) |> Enum.sort()
+    graph |> Enum.map(fn {s, _p, _o} -> s end) |> Enum.sort()
   end
 
   describe "row-level Ash.Policy.Authorizer" do

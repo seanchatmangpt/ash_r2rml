@@ -9,13 +9,15 @@ defmodule AshR2RML.RefactorW9SparqlLensTest do
   alias AshR2RML.SPARQL.{Local, Result}
 
   defp graph do
-    RDF.Graph.new([
-      {RDF.iri("http://schema.org/a"), RDF.iri("http://schema.org/name"), "A"},
-      {RDF.iri("http://schema.org/b"), RDF.iri("http://schema.org/name"), "B"}
-    ])
+    p = {:iri, "https://schema.org/name"}
+
+    [
+      {{:iri, "urn:uuid:5f1c2a64-0000-4000-8000-0000000000a1"}, p, {:literal, "A"}, nil},
+      {{:iri, "urn:uuid:5f1c2a64-0000-4000-8000-0000000000b2"}, p, {:literal, "B"}, nil}
+    ]
   end
 
-  @select "SELECT ?s WHERE { ?s <http://schema.org/name> ?o }"
+  @select "SELECT ?s WHERE { ?s <https://schema.org/name> ?o }"
 
   test "invalid max_rows refuses instead of disabling the bound" do
     for bad <- [0, -1, nil, "5"] do

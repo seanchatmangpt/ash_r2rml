@@ -28,7 +28,21 @@ defmodule AshR2RML.QueryBuilder do
   alias AshR2RML.QueryBuilder.Plan
   alias AshR2RML.Refusal
 
-  @default_max_rows 10_000
+  # Default row bound follows the engine's reported chunk-row limit (an observation of the
+  # engine release, never negotiated); falls back to the historical 10_000 if unreported.
+  @default_max_rows (case GraphlawEx.Capability.Limits.get(:duckdb_max_chunk_rows) do
+                       {:ok, %{value: value}} when is_integer(value) and value > 0 -> value
+                       _ -> 10_000
+                     end)
+
+  @doc """
+  Default row bound (`max_rows`) derived from `GraphlawEx.Capability.Limits`.
+
+      iex> AshR2RML.QueryBuilder.default_max_rows()
+      10_000
+  """
+  @spec default_max_rows() :: pos_integer()
+  def default_max_rows, do: @default_max_rows
 
   @doc """
   Builds the `%Ash.Query{}` for `plan` over `mapping.ash_resource`.
@@ -62,8 +76,7 @@ defmodule AshR2RML.QueryBuilder do
 
       # A sorted/offset window is only meaningful when every part of it is pushed: a limit
       # without its sort (or offset) would drop rows, so the whole window is skipped instead.
-      window? =
-        (plan.sort == [] or caps.sort) and (plan.offset in [nil, 0] or caps.offset)
+      window? = window?(plan, caps, filter_expr)
 
       # Without a window the plan limit is not pushed, but the row bound (max_rows / row_cap)
       # still applies so an exceeded bound is detectable.
@@ -194,8 +207,23 @@ defmodule AshR2RML.QueryBuilder do
 
   def triple_row_cap(_budget, _min_per_row), do: nil
 
-  defp maybe_limit(query, true, limit), do: Ash.Query.limit(query, limit)
-  defp maybe_limit(query, false, _limit), do: query
+  @doc false
+  # A window (limit / offset / sort) is pushed only when the filter is absent or fully pushed:
+  # limiting or sorting before an un-pushed filter would drop rows the filter then needs.
+  @spec window?(Plan.t(), map(), term()) :: boolean()
+  def window?(%Plan{} = plan, caps, filter_expr) do
+    filter_pushed? = is_nil(plan.filter) or is_nil(filter_expr) or caps.filter
+
+    filter_pushed? and (plan.sort == [] or caps.sort) and (plan.offset in [nil, 0] or caps.offset)
+  end
+
+  @doc false
+  # When the data layer cannot push a limit (`caps.limit == false`) the max_rows + 1 / row_cap
+  # bound is NOT part of the query: the caller of `Ash.read/2` must enforce it after the read
+  # (more than `max_rows` rows is a refusal). This is the documented fallback.
+  @spec maybe_limit(Ash.Query.t(), boolean(), non_neg_integer()) :: Ash.Query.t()
+  def maybe_limit(query, true, limit), do: Ash.Query.limit(query, limit)
+  def maybe_limit(query, false, _limit), do: query
 
   @doc """
   Pure builder for the ROOT-resource read of a SPARQL pushdown (see
@@ -211,13 +239,13 @@ defmodule AshR2RML.QueryBuilder do
   def pushdown_query(resource, %Resource{} = mapping, %Plan{} = plan, opts \\ []) when is_atom(resource),
     do: build_ash_query(%Resource{mapping | ash_resource: resource}, plan, opts)
 
-  @doc "Lowers a SPARQL SELECT to a root-resource pushdown; see `AshR2RML.QueryBuilder.Lowering`."
+  @doc "Pushdown lowering; always `:fallback` (the engine evaluates the full query), see `AshR2RML.QueryBuilder.Lowering`."
   @spec lower(String.t(), [{module(), Resource.t()}], keyword()) ::
           {:ok, AshR2RML.QueryBuilder.Pushdown.t()} | :fallback
   def lower(sparql, specs, opts \\ []), do: AshR2RML.QueryBuilder.Lowering.lower(sparql, specs, opts)
 
-  @doc "Post-read soundness check of a limited pushdown; see `AshR2RML.QueryBuilder.Verification`."
-  @spec verify(AshR2RML.QueryBuilder.Pushdown.t(), RDF.Graph.t(), non_neg_integer()) :: :ok | :fallback
+  @doc "Post-read check of a limited pushdown; always `:ok`, see `AshR2RML.QueryBuilder.Verification`."
+  @spec verify(AshR2RML.QueryBuilder.Pushdown.t(), term(), non_neg_integer()) :: :ok | :fallback
   def verify(pushdown, graph, solution_count),
     do: AshR2RML.QueryBuilder.Verification.verify(pushdown, graph, solution_count)
 
@@ -352,15 +380,53 @@ defmodule AshR2RML.QueryBuilder do
 
   defp check_relationships(%Resource{ash_resource: resource} = mapping, names) do
     check_each(mapping, names, fn _mapping, name ->
-      if Ash.Resource.Info.relationship(resource, name) do
-        :ok
-      else
-        {:error,
-         refuse(mapping, :REFUSED_AMBIGUOUS_RELATIONSHIP, "relationship is not on the resource", %{
-           relationship: name
-         })}
+      case Ash.Resource.Info.relationship(resource, name) do
+        nil ->
+          {:error,
+           refuse(mapping, :REFUSED_AMBIGUOUS_RELATIONSHIP, "relationship is not on the resource", %{
+             relationship: name
+           })}
+
+        %{destination: destination} ->
+          check_destination(mapping, name, destination)
       end
     end)
+  end
+
+  # Loading a relationship materializes every attribute of the related resource, so a related
+  # resource with a sensitive attribute or any field policy is refused.
+  defp check_destination(mapping, name, destination) do
+    sensitive =
+      for %{sensitive?: true, name: attr} <- Ash.Resource.Info.attributes(destination), do: attr
+
+    cond do
+      sensitive != [] ->
+        {:error,
+         refuse(
+           mapping,
+           :REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION,
+           "related resource has sensitive attributes; relationship load is not admitted",
+           %{relationship: name, attributes: sensitive}
+         )}
+
+      destination_field_policies?(destination) ->
+        {:error,
+         refuse(
+           mapping,
+           :REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION,
+           "related resource has field policies; relationship load is not admitted",
+           %{relationship: name}
+         )}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp destination_field_policies?(destination) do
+    Code.ensure_loaded?(Ash.Policy.Info) and match?([_ | _], Ash.Policy.Info.field_policies(destination))
+  rescue
+    _ in [ArgumentError, UndefinedFunctionError, FunctionClauseError] -> true
   end
 
   # -- select ----------------------------------------------------------------------------

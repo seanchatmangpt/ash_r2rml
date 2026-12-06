@@ -122,13 +122,12 @@ defmodule AshR2RML.MoneyProjectionTest do
   end
 
   defp objects(graph, subject_key, predicate) do
-    subject = RDF.iri(@subject_prefix <> subject_key)
+    subject = @subject_prefix <> subject_key
 
-    graph
-    |> RDF.Graph.triples()
-    |> Enum.filter(fn {s, p, _o} -> s == subject and to_string(p) == predicate end)
-    |> Enum.map(fn {_s, _p, o} -> o end)
+    for {^subject, ^predicate, o} <- graph, do: o
   end
+
+  defp lexical({:literal, lex, {:datatype, _dt}}), do: lex
 
   defp materialize!(poms) do
     assert {:ok, graph} = InMemory.materialize(Price, mapping(poms), domain: Dom)
@@ -140,28 +139,23 @@ defmodule AshR2RML.MoneyProjectionTest do
       test "#{key}: #{input} projects as xsd:decimal #{expected}" do
         graph = materialize!([amount_pom()])
 
-        assert [%RDF.Literal{} = lit] = objects(graph, unquote(key), @amount)
-        assert RDF.Literal.lexical(lit) == unquote(expected)
-        assert to_string(RDF.Literal.datatype_id(lit)) == @xsd_decimal
+        assert [{:literal, lex, {:datatype, @xsd_decimal}}] = objects(graph, unquote(key), @amount)
+        assert lex == unquote(expected)
       end
     end
 
     test "float-sourced 0.1 is the exact decimal 0.1, not a binary expansion" do
       graph = materialize!([amount_pom()])
 
-      assert [%RDF.Literal{} = lit] = objects(graph, "float_src", @amount)
-      assert RDF.Literal.lexical(lit) == "0.1"
-      refute String.contains?(RDF.Literal.lexical(lit), "000000000000000055")
+      assert [{:literal, lex, {:datatype, @xsd_decimal}}] = objects(graph, "float_src", @amount)
+      assert lex == "0.1"
+      refute String.contains?(lex, "000000000000000055")
     end
 
     test "no amount lexical form uses exponent notation" do
       graph = materialize!([amount_pom()])
 
-      lexicals =
-        graph
-        |> RDF.Graph.triples()
-        |> Enum.filter(fn {_s, p, _o} -> to_string(p) == @amount end)
-        |> Enum.map(fn {_s, _p, o} -> RDF.Literal.lexical(o) end)
+      lexicals = for {_s, @amount, o} <- graph, do: lexical(o)
 
       assert length(lexicals) == length(@cases) + 1
       refute Enum.any?(lexicals, &String.match?(&1, ~r/[eE]/))
@@ -172,10 +166,10 @@ defmodule AshR2RML.MoneyProjectionTest do
     test "currency projects as an IRI object, never a literal" do
       graph = materialize!([amount_pom(), currency_pom()])
 
-      assert [%RDF.IRI{} = eur] = objects(graph, "negative", @currency)
-      assert to_string(eur) == @iso <> "EUR"
-      assert [%RDF.IRI{} = usd] = objects(graph, "float_src", @currency)
-      assert to_string(usd) == @iso <> "USD"
+      assert [{:iri, eur}] = objects(graph, "negative", @currency)
+      assert eur == @iso <> "EUR"
+      assert [{:iri, usd}] = objects(graph, "float_src", @currency)
+      assert usd == @iso <> "USD"
     end
 
     test "a literal-typed currency template is a typed refusal" do

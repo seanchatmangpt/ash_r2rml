@@ -7,10 +7,10 @@ defmodule AshR2RML.OBDA do
   Public OBDA entry point: one SPARQL query over mapped Ash resources, returned as an
   `AshR2RML.OBDA.Result` envelope.
 
-  Materialization and query execution are delegated to `AshR2RML.OBDA.InMemory` (real
-  `Ash.read/2` under the caller's actor/tenant) and `AshR2RML.SPARQL.Local`; this module adds
-  canonical ordering, bounds, a digest, stats and telemetry, and runs the work inside
-  `AshR2RML.OBDA.Worker.call/2`.
+  Materialization into quads is delegated to `AshR2RML.OBDA.InMemory` (real `Ash.read/2` under
+  the caller's actor/tenant) and query execution to `AshR2RML.SPARQL.Local` (the GraphLaw
+  engine over N-Quads); this module adds canonical ordering, bounds, a digest, stats and
+  telemetry, and runs the work inside `AshR2RML.OBDA.Worker.call/2`.
 
   ## Sources
 
@@ -28,19 +28,20 @@ defmodule AshR2RML.OBDA do
   `:max_rows`, `:max_triples`, `:timeout_ms`, `:max_heap_words`; `:action` (read action name),
   `:context`, `:domain`, `:allow_unauthorized`, `:require_authorizer`, `:require_tenant` are
   forwarded to the read. Exceeding `:max_triples` yields `:REFUSED_TRIPLE_LIMIT_EXCEEDED`
-  (raised by `AshR2RML.OBDA.InMemory`); `:max_rows` is enforced by the SPARQL engine. The four
-  bounds must be positive integers, else `:REFUSED_INVALID_OPTION`.
+  (raised by `AshR2RML.OBDA.InMemory`); `:max_rows` bounds the materialized rows per resource
+  and the result rows. `:timeout_ms` is also the engine's evaluation budget; `:graphlaw_opts`
+  (e.g. a signed lease) is forwarded to `AshR2RML.Graphlaw.run/3`. The four bounds must be
+  positive integers, else `:REFUSED_INVALID_OPTION`.
 
   Resources on a `private?: true` ETS table are refused with `:REFUSED_PRIVATE_DATA_LAYER`:
   the read runs in a worker process that cannot see a private table.
 
-  `:pushdown` (default `true`) enables root-resource pushdown of simple FILTERs, ORDER BY and
-  LIMIT/OFFSET (see `AshR2RML.QueryBuilder.Lowering`); `pushdown: false` forces the full read.
-  The narrowed read is handed to `AshR2RML.OBDA.InMemory` as the `:query_pushdown` read option
-  (`%{resource:, mapping:, plan:}`); a receiver that ignores it simply reads everything.
+  `:pushdown` is accepted and ignored: every query reads the full mapped resources and the
+  GraphLaw engine applies FILTER, ORDER BY, LIMIT and OFFSET (see `AshR2RML.QueryBuilder.Lowering`).
+  The only read narrowing left is the constant-subject key lookup (`constant_subject/1`).
 
-  SPARQL.ex does not implement ORDER BY / LIMIT / OFFSET, so this module applies them to the
-  projected rows (`AshR2RML.QueryBuilder.Modifiers`).
+  Named graphs: each triple is materialized into the default graph and into its `rr:graphMap`
+  graphs, so a query without `GRAPH` sees the union and `GRAPH` patterns read the named copies.
 
   ## Stats
 
@@ -53,20 +54,21 @@ defmodule AshR2RML.OBDA do
   ## Telemetry
 
   `[:ash_r2rml, :obda, :query, :start | :stop | :exception]`. `:stop` metadata carries
-  `result: :ok | :error` (and `code` for a refusal); `:exception` carries `kind`, `reason`,
-  `stacktrace`. Durations are in native time units per telemetry convention.
+  `result: :ok | :error` (and `code` for a refusal) and fires only for queries that complete,
+  including refusals; a raised, thrown or exited failure emits `:exception` and no `:stop`.
+  `:exception` carries `kind`, `reason`, `stacktrace`. Durations are in native time units per telemetry convention.
   """
 
   alias AshR2RML.Error
   alias AshR2RML.Mapping.Bundle
   alias AshR2RML.OBDA.{InMemory, Result, Worker}
-  alias AshR2RML.QueryBuilder
-  alias AshR2RML.QueryBuilder.{Modifiers, Pushdown}
   alias AshR2RML.Refusal
   alias AshR2RML.SPARQL.Local
 
   @forwarded [:actor, :tenant, :authorize?, :context, :domain, :action] ++
                [:allow_unauthorized, :require_authorizer, :require_tenant, :max_rows, :max_triples]
+
+  @engine_opts [:max_rows, :timeout_ms, :graphlaw_opts]
 
   # An explicit `nil` bound means "use the default"; it is dropped before forwarding so a bound
   # can never be disabled (`Keyword.put_new`/`Keyword.get` defaults do not replace a present nil).
@@ -96,9 +98,13 @@ defmodule AshR2RML.OBDA do
 
     try do
       result =
-        with :ok <- validate_bounds(opts),
+        with :ok <- check_sparql_text(sparql),
+             :ok <- validate_bounds(opts),
              :ok <- check_private_data_layers(resources_or_domain) do
-          case Worker.call(fn -> execute(resources_or_domain, sparql, opts, started) end, worker_opts(opts)) do
+          wopts = worker_opts(opts)
+          limits = request_limits(opts, wopts)
+
+          case Worker.call(fn -> execute(resources_or_domain, sparql, opts, started, limits) end, wopts) do
             # Worker wraps the function's own {:ok, _} | {:error, _} return; flatten it.
             {:ok, inner} ->
               normalize_result(inner)
@@ -115,14 +121,21 @@ defmodule AshR2RML.OBDA do
                 Map.merge(meta, %{kind: kind, reason: reason, stacktrace: stack})
               )
 
-              {:error, wrap_failure(kind, reason, stack)}
+              {:raised_failure, wrap_failure(kind, reason, stack)}
           end
         else
           {:error, _} = refused -> normalize_result(refused)
         end
 
-      :telemetry.execute(@event ++ [:stop], %{duration: System.monotonic_time() - started}, stop_meta(meta, result))
-      result
+      # A raised failure already emitted `:exception`; `:stop` fires only for completed queries.
+      case result do
+        {:raised_failure, error} ->
+          {:error, error}
+
+        _ ->
+          :telemetry.execute(@event ++ [:stop], %{duration: System.monotonic_time() - started}, stop_meta(meta, result))
+          result
+      end
     catch
       kind, reason ->
         :telemetry.execute(
@@ -135,6 +148,46 @@ defmodule AshR2RML.OBDA do
         if kind == :exit and shutdown_reason?(reason), do: :erlang.raise(kind, reason, __STACKTRACE__)
 
         {:error, wrap_failure(kind, reason, __STACKTRACE__)}
+    end
+  end
+
+  @default_max_sparql_bytes 1_048_576
+
+  @doc """
+  Checks SPARQL text size against `Application.get_env(:ash_r2rml, :max_sparql_bytes)`
+  (default #{@default_max_sparql_bytes}) before any regex scan. At the cap is accepted.
+
+      iex> AshR2RML.OBDA.check_sparql_size("ASK {}", 100)
+      :ok
+      iex> AshR2RML.OBDA.check_sparql_size("ASK {}", 3)
+      {:error, {:refused_resource_bound, :sparql_text, 6, 3}}
+  """
+  @spec check_sparql_size(String.t(), pos_integer() | nil) ::
+          :ok | {:error, {:refused_resource_bound, :sparql_text, non_neg_integer(), pos_integer()}}
+  def check_sparql_size(sparql, limit \\ nil) when is_binary(sparql) do
+    limit = limit || max_sparql_bytes()
+    size = byte_size(sparql)
+    if size > limit, do: {:error, {:refused_resource_bound, :sparql_text, size, limit}}, else: :ok
+  end
+
+  defp max_sparql_bytes do
+    case Application.get_env(:ash_r2rml, :max_sparql_bytes, @default_max_sparql_bytes) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @default_max_sparql_bytes
+    end
+  end
+
+  defp check_sparql_text(sparql) do
+    case check_sparql_size(sparql) do
+      :ok ->
+        :ok
+
+      {:error, {:refused_resource_bound, :sparql_text, size, limit}} ->
+        {:error,
+         Error.new(:REFUSED_RESOURCE_BOUND,
+           message: "SPARQL text of #{size} bytes exceeds the #{limit} byte limit",
+           details: %{bound: :sparql_text, size: size, limit: limit}
+         )}
     end
   end
 
@@ -294,213 +347,36 @@ defmodule AshR2RML.OBDA do
     _e in [UndefinedFunctionError, ArgumentError, FunctionClauseError, KeyError] -> :unknown
   end
 
-  defp execute(source, sparql, opts, started) do
-    with :ok <- check_supported_shapes(sparql),
-         :ok <- check_order_projected(sparql),
-         :ok <- Modifiers.check(sparql),
+  # The bounds the request runs under, echoed on the Result.
+  defp request_limits(opts, wopts) do
+    Worker.limits(wopts)
+    |> Map.put(:max_rows, Keyword.get(opts, :max_rows))
+    |> Map.put(:max_triples, Keyword.get(opts, :max_triples))
+  end
+
+  defp execute(source, sparql, opts, started, limits) do
+    with {:ok, admitted} <- AshR2RML.SPARQL.Query.admit(sparql),
          {:ok, specs} <- resolve_specs(source),
          {:ok, readable, pruned} <- preflight(specs, opts),
-         {:ok, counts, ttl, observation, quad_graph} <- run_query(readable, specs, sparql, opts) do
-      {:ok, envelope(observation, counts, pruned, ttl, sparql, started, quad_graph)}
+         {:ok, counts, ttl, observation} <- run_pipeline(readable, specs, admitted, opts) do
+      {:ok, %{envelope(observation, counts, pruned, ttl, sparql, started) | limits: limits}}
     end
   end
 
-  # GRAPH queries run against the materialized dataset (named graphs); everything else keeps the
-  # union-graph pipeline with optional pushdown.
-  defp run_query(readable, specs, sparql, opts) do
-    case InMemory.GraphQuery.plan(sparql) do
-      :none ->
-        with {:ok, graph, ttl, observation} <- run_with_pushdown(readable, specs, sparql, opts) do
-          counts = %{
-            rows_read: graph |> RDF.Graph.subjects() |> Enum.count(),
-            triples_emitted: RDF.Graph.triple_count(graph)
-          }
-
-          {:ok, counts, ttl, observation, nil}
-        end
-
-      {:ok, plan} ->
-        run_dataset(readable, specs, sparql, opts, plan)
-
-      {:error, message, evidence} ->
-        {:error, refusal(:graph_pattern, message, evidence)}
-    end
-  end
-
-  defp run_dataset(readable, specs, sparql, opts, plan) do
-    {result, stats} = InMemory.query_with_stats(readable, sparql, materialize_opts(opts, sparql, nil))
-
-    with {:ok, observation} <- result,
-         {:ok, ttl} <- AshR2RML.R2RML.render(%Bundle{resources: Enum.map(specs, &elem(&1, 1))}) do
-      quad_graph = if plan.kind == :iri, do: to_string(plan.iri)
-      {:ok, Map.take(stats, [:rows_read, :triples_emitted]), ttl, observation, quad_graph}
-    end
-  end
-
-  # The in-process engine silently ignores VALUES and sub-SELECTs and returns no rows for property
-  # paths; a wrong answer is worse than a refusal, so those shapes are refused up front.
-  @doc false
-  @spec check_supported_shapes(String.t()) :: :ok | {:error, Refusal.t()}
-  def check_supported_shapes(sparql) do
-    plain = normalize_sparql(sparql)
-
-    cond do
-      Regex.match?(~r/\bVALUES\b/i, plain) -> unsupported_shape("VALUES")
-      Regex.match?(~r/\{\s*SELECT\b/i, plain) -> unsupported_shape("sub-SELECT")
-      property_path?(plain) -> unsupported_shape("property path")
-      true -> :ok
-    end
-  end
-
-  # Full-IRI (normalized to <>) and prefixed-name forms: sequence, alternative, inverse, and the
-  # * + ? modifiers glued to a predicate. `?x+1` (no prefix) and `^^xsd:t` are not paths.
-  # Functions, not module attributes: compiled regexes must not live in the literal pool (OTP 28).
-  defp path_patterns do
-    [
-      ~r/(<>|[\w-]*:[\w-]*)\s*[\/|]\s*(<>|[\w-]*:)/,
-      ~r/(?<!\^)\^(?!\^)\s*(<>|[\w-]*:|\()/,
-      ~r/(<>|[\w-]*:[\w-]+)[*+?](?=[\s)]|$)/,
-      ~r/\(\s*(<>|[\w-]*:[\w-]*)\s*[\/|]/
-    ]
-  end
-
-  defp property_path?(plain), do: Enum.any?(path_patterns(), &Regex.match?(&1, plain))
-
-  # Strings become "", IRIs become <>, comments are dropped, so keyword scans see only real tokens.
-  defp normalize_sparql(sparql) do
-    sparql
-    |> String.replace(~r/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/s, "\"\"")
-    |> String.replace(~r/<[^>\s]*>/, "<>")
-    |> String.replace(~r/#[^\n]*/, "")
-  end
-
-  defp unsupported_shape(name) do
-    {:error,
-     refusal(:sparql, "#{name} is not supported by the in-process engine; refusing instead of answering wrongly", %{
-       feature: name
-     })}
-  end
-
-  # SPARQL.ex projects before this module sorts, so an ORDER BY variable that is not in the SELECT
-  # list cannot be honored; it is refused loudly instead of being silently ignored.
-  @doc false
-  @spec check_order_projected(String.t()) :: :ok | {:error, Refusal.t()}
-  def check_order_projected(sparql) do
-    case Modifiers.parse(sparql) do
-      {:ok, %{order: [_ | _] = order}} -> check_select_order(sparql, order)
-      _ -> :ok
-    end
-  end
-
-  defp select_clause, do: ~r/\bSELECT\b\s+(?:DISTINCT\s+|REDUCED\s+)?(.*?)\s*(?:\bWHERE\b|\{)/is
-
-  defp query_form do
-    ~r/\A (?:\s* (?:\#[^\n]*(?:\n|\z) | PREFIX\s+[^\s<]*\s*<[^>]*> | BASE\s+<[^>]*>))*
-       \s* (SELECT|ASK|CONSTRUCT|DESCRIBE)/xi
-  end
-
-  defp check_select_order(sparql, order) do
-    case Regex.run(select_clause(), normalize_sparql(sparql)) do
-      [_, select] -> check_projected(select, order)
-      nil -> unmatched_select(sparql)
-    end
-  end
-
-  # A SELECT whose clause text cannot be matched must not fail open; other forms are untouched.
-  defp unmatched_select(sparql) do
-    case Regex.run(query_form(), sparql, capture: :all_but_first) do
-      [form] ->
-        if String.upcase(form) == "SELECT" do
-          {:error,
-           refusal(
-             "ORDER BY",
-             "SELECT clause could not be analyzed to verify ORDER BY variables are projected",
-             %{query_form: "SELECT"}
-           )}
-        else
-          :ok
-        end
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp check_projected(select, order) do
-    if Regex.match?(~r/\A\s*\*/, select) do
-      :ok
-    else
-      projected = projected_variables(select)
-
-      case for({var, _dir} <- order, var not in projected, do: var) do
-        [] ->
-          :ok
-
-        missing ->
-          {:error,
-           refusal(
-             "ORDER BY",
-             "ORDER BY variable is not projected by the SELECT clause",
-             %{unprojected: missing, projected: projected}
-           )}
-      end
-    end
-  end
-
-  # Projected variables: bare `?v` entries and `(expr AS ?alias)` aliases. Variables that only
-  # occur inside a parenthesized expression are not projected.
-  @spec projected_variables(String.t()) :: [String.t()]
-  defp projected_variables(select) do
-    aliases = ~r/\bAS\s+[?$](\w+)\s*\)/i |> Regex.scan(select, capture: :all_but_first) |> List.flatten()
-    bare = select |> strip_groups() |> then(&Regex.scan(~r/[?$](\w+)/, &1, capture: :all_but_first))
-    Enum.uniq(List.flatten(bare) ++ aliases)
-  end
-
-  defp strip_groups(text) do
-    case Regex.replace(~r/\([^()]*\)/, text, " ") do
-      ^text -> text
-      stripped -> strip_groups(stripped)
-    end
-  end
-
-  # Root-resource pushdown (filter / sort / limit) when the query lowers safely; any refusal, any
-  # failed post-read verification, or any unsure shape re-runs the unchanged full path.
-  defp run_with_pushdown(readable, specs, sparql, opts) do
-    case plan_pushdown(readable, sparql, opts) do
-      nil ->
-        run_pipeline(readable, specs, sparql, opts, nil)
-
-      %Pushdown{} = pushdown ->
-        # Refusals/errors from the pushed-down run are final (no second read); only a failed
-        # post-read verification re-runs the unchanged full path.
-        case run_pipeline(readable, specs, sparql, opts, pushdown) do
-          {:ok, graph, _ttl, observation} = ok ->
-            case QueryBuilder.verify(pushdown, graph, length(observation.rows)) do
-              :ok -> ok
-              _mismatch -> run_pipeline(readable, specs, sparql, opts, nil)
-            end
-
-          {:error, _} = error ->
-            error
-        end
-    end
-  end
-
-  defp plan_pushdown(readable, sparql, opts) do
-    if Keyword.get(opts, :pushdown, true) == true and is_nil(constant_subject(sparql)) do
-      case QueryBuilder.lower(sparql, readable) do
-        {:ok, %Pushdown{} = pushdown} -> pushdown
-        :fallback -> nil
-      end
-    end
-  end
-
-  defp run_pipeline(readable, specs, sparql, opts, pushdown) do
-    with {:ok, graph} <- InMemory.materialize_many(readable, materialize_opts(opts, sparql, pushdown)),
+  # Materializes quads (default graph copy of every triple plus its named graphs), renders the
+  # R2RML Turtle for the digest, and runs the query through the GraphLaw engine. Stats come from
+  # the default-graph quads: one per distinct triple.
+  defp run_pipeline(readable, specs, admitted, opts) do
+    with {:ok, quads} <- InMemory.materialize_quads(readable, materialize_opts(opts, admitted.source)),
          {:ok, ttl} <- AshR2RML.R2RML.render(%Bundle{resources: Enum.map(specs, &elem(&1, 1))}),
-         {:ok, observation} <- Local.query(graph, sparql, local_opts(opts)) do
-      {:ok, graph, ttl, observation}
+         {:ok, observation} <- Local.query(quads, admitted, local_opts(opts)) do
+      {:ok, counts(quads), ttl, observation}
     end
+  end
+
+  defp counts(quads) do
+    triples = for {s, _p, _o, nil} <- quads, do: s
+    %{rows_read: triples |> Enum.uniq() |> length(), triples_emitted: length(triples)}
   end
 
   # Per-resource policy/tenant preflight. Skipped entirely for `authorize?: false` so the
@@ -542,7 +418,8 @@ defmodule AshR2RML.OBDA do
   @doc false
   @spec constant_subject(String.t()) :: String.t() | nil
   def constant_subject(sparql) do
-    with [[_, body]] <- Regex.scan(~r/\bWHERE\s*\{([^{}]*)\}/is, sparql, capture: :all),
+    with :ok <- check_sparql_size(sparql),
+         [[_, body]] <- Regex.scan(~r/\bWHERE\s*\{([^{}]*)\}/is, sparql, capture: :all),
          1 <- sparql |> String.graphemes() |> Enum.count(&(&1 == "{")),
          [_, iri] <- Regex.run(~r/^\s*<([^>\s]+)>\s/, body),
          stripped = body |> String.replace(~r/<[^>\s]*>/, "<I>") |> String.replace(~r/"[^"]*"/, "\"S\""),
@@ -554,7 +431,7 @@ defmodule AshR2RML.OBDA do
     end
   end
 
-  defp envelope(observation, counts, pruned, ttl, sparql, started, quad_graph) do
+  defp envelope(observation, counts, pruned, ttl, sparql, started) do
     rows = canonical_rows(observation, sparql)
 
     {bindings, triples} =
@@ -563,7 +440,7 @@ defmodule AshR2RML.OBDA do
         _ -> {rows, []}
       end
 
-    quads = Enum.map(triples, &Map.put_new(&1, "graph", quad_graph))
+    quads = Enum.map(triples, &Map.put_new(&1, "graph", nil))
 
     stats = %{
       rows_read: counts.rows_read,
@@ -582,27 +459,42 @@ defmodule AshR2RML.OBDA do
     }
   end
 
-  # SPARQL.ex ignores ORDER BY / LIMIT / OFFSET, so they are applied here, after projection
-  # (ORDER BY variables outside the projection are refused up front by `check_order_projected/1`).
+  # The engine applies ORDER BY / LIMIT / OFFSET; without ORDER BY the row order is unspecified, so
+  # SELECT rows are sorted canonically (scan-order independent).
   defp canonical_rows(%{result_kind: :bindings, rows: rows}, sparql) do
-    rows = if Regex.match?(~r/\bORDER\s+BY\b/i, sparql), do: rows, else: Result.canonical_sort(rows)
-    Modifiers.run(rows, Modifiers.parse(sparql))
+    if order_by?(sparql), do: rows, else: Result.canonical_sort(rows)
   end
 
   defp canonical_rows(%{rows: rows}, _sparql), do: Result.canonical_sort(rows)
 
-  defp materialize_opts(opts, sparql, pushdown) do
+  @doc false
+  # True when the query has a real ORDER BY clause: comments and string literals are blanked
+  # first (IRIs are kept intact so `#` inside `<...>` is not read as a comment).
+  @spec order_by?(String.t()) :: boolean()
+  def order_by?(sparql) when is_binary(sparql) do
+    check_sparql_size(sparql) == :ok and order_by_scan?(sparql)
+  end
+
+  defp order_by_scan?(sparql) do
+    stripped =
+      Regex.replace(
+        ~r/<[^>\s]*>|"""(?:.|\n)*?"""|'''(?:.|\n)*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|#[^\n]*/u,
+        sparql,
+        fn
+          "<" <> _ = iri -> iri
+          _ -> " "
+        end
+      )
+
+    Regex.match?(~r/\bORDER\s+BY\b/i, stripped)
+  end
+
+  defp materialize_opts(opts, sparql) do
     base =
       opts
       |> Keyword.take(@forwarded)
       |> Enum.reject(fn {key, value} -> key in @bound_forwarded and is_nil(value) end)
       |> Keyword.put(:allow_sensitive, allow_sensitive?(opts))
-
-    base =
-      case pushdown do
-        %Pushdown{} -> Keyword.put(base, :query_pushdown, Pushdown.read_option(pushdown))
-        nil -> base
-      end
 
     case constant_subject(sparql) do
       iri when is_binary(iri) -> base |> Keyword.put(:subject_iri, iri) |> Keyword.put(:pushdown_ok, true)
@@ -610,11 +502,15 @@ defmodule AshR2RML.OBDA do
     end
   end
 
-  # Both spellings are accepted; either set to `true` opts in.
-  defp allow_sensitive?(opts),
-    do: Keyword.get(opts, :allow_sensitive?, false) == true or Keyword.get(opts, :allow_sensitive, false) == true
+  # Both spellings are accepted; only literal `true` opts in (first non-nil entry wins).
+  defp allow_sensitive?(opts) do
+    case Enum.find(opts, fn {key, value} -> key in [:allow_sensitive?, :allow_sensitive] and not is_nil(value) end) do
+      {_, true} -> true
+      _ -> false
+    end
+  end
 
-  defp local_opts(opts), do: opts |> Keyword.take([:max_rows]) |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+  defp local_opts(opts), do: opts |> Keyword.take(@engine_opts) |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
   @doc false
   @spec resolve_specs(term()) :: {:ok, [InMemory.spec()]} | {:error, Refusal.t()}

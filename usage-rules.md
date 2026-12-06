@@ -39,6 +39,7 @@ The RDF graph is virtual. `AshR2RML.OBDA.InMemory` is the only runtime backend: 
 | RDF subject identity | [identities.md](usage-rules/identities.md) |
 | Ash relationships → RDF object properties | [relationships.md](usage-rules/relationships.md) |
 | Ash/RDF datatype correspondence | [datatypes.md](usage-rules/datatypes.md) |
+| graphlaw_ex wiring (pool, leases, kill-switch, typed ops) | [graphlaw.md](usage-rules/graphlaw.md) |
 | Custom Ash datatype contracts | [custom-types.md](usage-rules/custom-types.md) |
 | Relational logical tables/views | [logical-tables.md](usage-rules/logical-tables.md) |
 | R2RML rendering/conformance | [r2rml.md](usage-rules/r2rml.md) |

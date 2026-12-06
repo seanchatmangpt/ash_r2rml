@@ -11,10 +11,61 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## v26.11.25
+
+The version is the `@version` in `mix.exs`; entries are read from the code on disk.
+Items marked UNVERIFIED have source present but no test run by the docs lane.
+
+### graphlaw_ex v26.11.25 wiring (docs lane; behaviour read from `lib/`, tests not run by this lane):
+* Typed ops via `AshR2RML.Graphlaw` / `GraphlawEx.Capability.Dispatch`; typed `Result.*` structs in
+  SPARQL, N-Quads and renderers; `GraphlawEx.Refusal` and `Error.Class` mapped into `AshR2RML.Error`.
+* `GraphlawEx.Pool` supervised by the application; optional `GraphlawEx.KillSwitch.Server`
+  (`:kill_switch_path`); `:graphlaw_lease_policy` defaults to graphlaw_ex `:required`.
+* Publication authority via `Authority.authorize/2` + `KillSwitch.check/1`; default `max_rows`
+  from `Capability.Limits`; `Capability.Registry` read by `verify_pins` and `generate_docs`.
+* Dependency: see the V2611-250 entry below and `usage-rules/graphlaw.md`.
+
+### V2611-250 / V2611-074 (UNVERIFIED: no mix run by the authoring lane):
+* V2611-250: `mix.exs` no longer hard-codes `/Users/sac/graphlaw/graphlaw_ex`; `graphlaw_ex_dep/0`
+  uses `../graphlaw/graphlaw_ex` (override `ASH_R2RML_GRAPHLAW_EX_PATH`), or the Hex requirement
+  `~> 26.11.25` when `ASH_R2RML_HEX_DEPS=1`. Publish order: graphlaw_ex, ash_r2rml, ash_a2a.
+* V2611-074: `AshR2RML.OBDA.InMemory` now checks the join parent column for `sensitive?: true`
+  on the parent resource (`REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION`); a non-Ash parent is
+  skipped, not a crash.
+
+### V2611-060 (docs; UNVERIFIED: nothing run):
+* Path-dep swap procedure: default is a path dep from `ASH_R2RML_GRAPHLAW_EX_PATH`, else
+  `../graphlaw/graphlaw_ex`; `ASH_R2RML_HEX_DEPS=1` selects `{:graphlaw_ex, "~> 26.11.25"}`.
+  Publish order: graphlaw_ex, ash_r2rml, ash_a2a. Documented in `README.md` and
+  `usage-rules/graphlaw.md` (both already state the relative path and the override).
+
 ## Unreleased
 
-Version stays v26.11.24; everything below is unreleased and read from the code on disk.
-Items marked UNVERIFIED have source present but no test run by the docs lane.
+Everything below predates the v26.11.25 heading and is unreleased.
+
+### GraphLaw executor (Stage 1-3, verified by the local suite, not yet by CI):
+* SPARQL runs on the GraphLaw engine (`AshR2RML.SPARQL.Local` -> `Graphlaw.run("sparql")`,
+  results via `AshR2RML.SPARQL.GraphlawResult`); the engine's default graph is not the union of
+  named graphs, so `InMemory.materialize_quads/2` writes every triple to both.
+* Removed: `SPARQL.Protocol` (HTTP endpoint client), `GraphQuery`, `GraphAlgebra`, the
+  `:rdf`, `:sparql`, `:sparql_client` deps, and SPARQL.ex-algebra pushdown (`Lowering` always
+  falls back; `:pushdown` is accepted and ignored). `InMemory.materialize/3` returns a `MapSet`
+  of native triples; `Delta` digests are `blake3:` ids from the engine `canonical` op.
+* New: `AshR2RML.Graphlaw` (authority-gated seam via `Dispatch.run/3`), `AshR2RML.Law`
+  (receipt-chain closure over `R_proj`), `priv/graphlaw.pins` + `mix ash_r2rml.verify_pins`.
+* Elixir floor is now `~> 1.18`; `ash >= 3.38.0` (requires `default_string_length_count`).
+
+### graphlaw_ex dependency (UNVERIFIED until publish):
+* `graphlaw_ex` is declared in `mix.exs` via `graphlaw_ex_dep/0` (path dep by default, Hex
+  requirement under `ASH_R2RML_HEX_DEPS=1`); WASM fallback is
+  `GraphlawEx.WasmConfig.wasm_path/0` (run `mix graphlaw_ex.fetch`); `%GraphlawEx.Error{}`
+  from `Pool.request/2` is translated to `%AshR2RML.Error{}`.
+* graphlaw_ex default `:lease_policy` is `:required`; lease-less `law` requests
+  forwarded via `AshR2RML.Graphlaw.request/2` are refused unless the caller sets
+  `config :graphlaw_ex, lease_policy: :none_allowed` or presents a signed lease. No `lib/`
+  change; `lib/` sends no `law` request itself. Docs only, nothing run.
+* New upstream refusal codes `RECEIPT-IRI-INVALID`, `LeaseRequired`, `hook-refused` are not named
+  in `lib/ash_r2rml/graphlaw.ex` `map_code/1`; unmapped codes become `REFUSED_WORKER_CRASHED`.
 
 ### Audit closure (red-before-green, 44 + 31 findings):
 * `OBDA.query/3` returns `%AshR2RML.Error{}` for every refusal; invalid options are
@@ -26,10 +77,10 @@ Items marked UNVERIFIED have source present but no test run by the docs lane.
 * `QueryBuilder.build_ash_query/3` and `pushdown_query/4` return `{:ok, query} | {:error, _}`.
 * ETS resources with an explicit `ets do table ... end` infer their logical table.
 * `Parity`, `Delta` and `NQuads` refuse oversized input by default (1,000,000 items, 64 MiB;
-  `:max`, `:max_bytes`, `:infinity` opt-out). `SPARQL.Local` and `SPARQL.Protocol` apply the row
-  bound inside the worker. `Resource.Persist` runs after every non-AshR2RML transformer.
-* Known gaps: Credo not clean; no external OBDA engine verified; SSRF DNS-rebind window in
-  `SPARQL.Protocol`; `max_heap_size` does not bound refc binaries.
+  `:max`, `:max_bytes`, `:infinity` opt-out). `SPARQL.Local` applies the row
+  bound inside the worker (`SPARQL.Protocol` was since removed). `Resource.Persist` runs after every non-AshR2RML transformer.
+* Known gaps: Credo not clean; no external OBDA engine verified;
+  `max_heap_size` does not bound refc binaries.
 
 ### Audit fixes (errors, Spark, packaging):
 * `AshR2RML.Refusal` and `AshR2RML.Error` are `Splode.Error` exceptions; refusal codes map to the

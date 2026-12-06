@@ -152,10 +152,13 @@ defmodule AshR2RML.CloakEnclaveGuardTest do
     end
   end
 
+  # Native triples: {s_iri, p_iri, {:iri, iri} | {:literal, lex} | {:literal, lex, _}}.
+  defp object_text({:iri, iri}), do: iri
+  defp object_text({:literal, lex}), do: lex
+  defp object_text({:literal, lex, _}), do: lex
+
   defp all_terms(graph) do
-    graph
-    |> RDF.Graph.triples()
-    |> Enum.flat_map(fn {s, p, o} -> [to_string(s), to_string(p), to_string(o)] end)
+    Enum.flat_map(graph, fn {s, p, o} -> [s, p, object_text(o)] end)
   end
 
   test "fixture is a real AshCloak transform: secret is a calculation, ciphertext an attribute" do
@@ -234,9 +237,8 @@ defmodule AshR2RML.CloakEnclaveGuardTest do
     refute Enum.any?(terms, &String.contains?(&1, "enclave-cipher"))
     refute "https://schema.org/accessCode" in terms
 
-    subject = RDF.iri("urn:uuid:#{record.id}")
-    pointer_triple = {subject, RDF.iri("https://schema.org/url"), RDF.iri(pointer())}
-    assert RDF.Graph.include?(graph, pointer_triple)
+    pointer_triple = {"urn:uuid:#{record.id}", "https://schema.org/url", {:iri, pointer()}}
+    assert MapSet.member?(graph, pointer_triple)
   end
 
   test "in-memory admission: cloaked attribute in subject template is refused, not rewritten" do

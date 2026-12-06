@@ -9,3 +9,5 @@ level = if System.get_env("DEBUG"), do: :debug, else: :info
 config :logger, :console,
   level: level,
   format: "$date $time [$level] $metadata$message\n"
+
+config :ash_r2rml, :graphlaw_pool_size, 2

@@ -108,6 +108,16 @@ defmodule AshR2RML.OBDA.InMemoryOtherDataLayersTest do
     end
   end
 
+  # Native triples are `{s_iri, p_iri, object}`; a plain string literal is `{:literal, lex}` or
+  # carries an explicit datatype, so match on the lexical form.
+  defp name_triple?(graph, subject, lexical) do
+    Enum.any?(graph, fn
+      {^subject, "https://schema.org/name", {:literal, ^lexical}} -> true
+      {^subject, "https://schema.org/name", {:literal, ^lexical, _}} -> true
+      _ -> false
+    end)
+  end
+
   setup do
     csv_path = Path.join(System.tmp_dir!(), "ash_r2rml_csv_test_organizations.csv")
     File.rm(csv_path)
@@ -131,8 +141,7 @@ defmodule AshR2RML.OBDA.InMemoryOtherDataLayersTest do
 
       assert {:ok, graph} = AshR2RML.OBDA.InMemory.materialize(CsvOrganization, mapping, domain: CsvDomain)
 
-      subject = RDF.iri("urn:uuid:#{org.id}")
-      assert RDF.Graph.include?(graph, {subject, RDF.iri("https://schema.org/name"), RDF.literal("Csv Corp")})
+      assert name_triple?(graph, "urn:uuid:#{org.id}", "Csv Corp")
 
       assert {:ok, observation} =
                AshR2RML.OBDA.InMemory.query(
@@ -162,8 +171,7 @@ defmodule AshR2RML.OBDA.InMemoryOtherDataLayersTest do
 
       assert {:ok, graph} = AshR2RML.OBDA.InMemory.materialize(CubOrganization, mapping, domain: CubDomain)
 
-      subject = RDF.iri("urn:uuid:#{org.id}")
-      assert RDF.Graph.include?(graph, {subject, RDF.iri("https://schema.org/name"), RDF.literal("Cub Corp")})
+      assert name_triple?(graph, "urn:uuid:#{org.id}", "Cub Corp")
 
       assert {:ok, observation} =
                AshR2RML.OBDA.InMemory.query(

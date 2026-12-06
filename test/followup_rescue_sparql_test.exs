@@ -7,11 +7,17 @@ defmodule AshR2RML.FollowupRescueSparqlTest do
 
   alias AshR2RML.Refusal
 
-  test "normalize refuses an unsupported result shape and names the exception class" do
-    assert {:error, %Refusal{code: :REFUSED_UNPROVEN_EQUIVALENCE} = refusal} =
-             AshR2RML.SPARQL.Result.normalize(:not_rdf_data)
+  # SPARQL.Result.normalize/1 is gone with the SPARQL.ex dependency; the equivalent
+  # unsupported-input refusal now lives in Local.query/3.
+  test "Local.query refuses data that is neither quads nor N-Quads text" do
+    assert {:error, %Refusal{code: :REFUSED_UNPROVEN_EQUIVALENCE}} =
+             AshR2RML.SPARQL.Local.query(:not_rdf_data, "SELECT ?s WHERE { ?s ?p ?o }")
+  end
 
-    assert inspect(refusal) =~ "exception"
+  test "a lexically admitted query with a syntax error is refused by the engine at execution" do
+    assert {:ok, admitted} = AshR2RML.SPARQL.Query.admit("SELECT ?s WHERE { ?s ?p")
+    assert admitted.form == :select
+    assert {:error, _refusal_or_error} = AshR2RML.SPARQL.Local.query([], admitted)
   end
 
   test "admit refuses invalid query text with a typed refusal" do

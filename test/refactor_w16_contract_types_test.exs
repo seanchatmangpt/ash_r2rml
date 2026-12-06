@@ -172,7 +172,7 @@ defmodule AshR2RML.RefactorW16ContractTypesTest do
     assert length(values(observed.all_amount)) == 3
     assert length(values(observed.all_ref)) == 4
 
-    assert {:native, "~D[1985-01-01]"} in values(observed.all_born)
+    assert {:native, "\"1985-01-01\""} in values(observed.all_born)
     assert {:native, "false"} in values(observed.all_flag)
   end
 

@@ -54,7 +54,7 @@ defmodule AshR2RML.Error do
       {"equivalence between terms is unproven",
        "declare the equivalence explicitly or remove the owl:sameAs style claim"},
     REFUSED_UNSUPPORTED_SPARQL_FEATURE:
-      {"SPARQL feature is not supported by the in-memory OBDA backend",
+      {"SPARQL feature or mapping shape is not supported by the query engine or mapping lowering",
        "rewrite the query using supported clauses (BGP, FILTER, LIMIT)"},
     REFUSED_RESULT_LIMIT_EXCEEDED: {"result row limit exceeded", "add a LIMIT or raise the max_rows bound"},
     REFUSED_TRIPLE_LIMIT_EXCEEDED: {"triple limit exceeded", "narrow the query or raise the max_triples bound"},
@@ -75,6 +75,10 @@ defmodule AshR2RML.Error do
     REFUSED_RESOURCE_BOUND: {"resource bound exceeded", "narrow the query or raise the max_rows / max_triples bound"},
     REFUSED_INVALID_OPTION:
       {"option value is invalid", "pass a positive integer for the option named in details.option"},
+    REFUSED_INVALID_INPUT: {"input is invalid", "correct the input named in details and retry"},
+    REFUSED_WASM_TRAP:
+      {"the GraphLaw engine trapped",
+       "inspect details.graphlaw_code; the request exceeded an engine limit or hit an engine fault"},
     REFUSED_WORKER_CRASHED:
       {"query worker crashed", "inspect details.class and details.stacktrace; the failure is usually deterministic"},
     REFUSED_INVALID_LOGICAL_TABLE:
@@ -99,6 +103,23 @@ defmodule AshR2RML.Error do
       {"manifest generation failed", "fix the refused mapping reported in details and regenerate"},
     REFUSED_INVALID_FEDERATION_ENVIRONMENT:
       {"federation endpoint environment is invalid", "use an absolute http or https endpoint with a public host"},
+    REFUSED_AMBIGUOUS_DIALECT:
+      {"query dialect is ambiguous", "state the dialect explicitly so exactly one parser admits the input"},
+    REFUSED_TIER_MISMATCH:
+      {"input belongs to a different tier than the operation accepts",
+       "submit the input at the tier the operation declares"},
+    REFUSED_RAW_SQL_FORBIDDEN: {"raw SQL is forbidden", "express the query through the mapping IR instead of raw SQL"},
+    REFUSED_ARTIFACT_INTEGRITY:
+      {"GraphLaw artifact failed its integrity check",
+       "run `mix graphlaw_ex.fetch` or repin the expected sha256 for the artifact in use"},
+    REFUSED_LEASE_REQUIRED:
+      {"a signed lease is required for this operation",
+       "present a signed lease (signed_lease: ...) with configured trusted_keys"},
+    REFUSED_PROJECTION_DIGEST_MISMATCH:
+      {"projection digest does not close the receipt chain",
+       "R_proj must be the blake3 id of the RDFC-1.0 canonical form of O*"},
+    REFUSED_CHAIN_OPEN:
+      {"receipt chain does not close on R_proj", "every receipt parent/child must link the states starting at R_proj"},
     UNSUPPORTED_TERM_TYPE: {"term type is unsupported", "use iri, literal or blank_node term types"},
     UNSUPPORTED_ASH_TYPE: {"Ash type is unsupported", "implement AshR2RML.Type for the custom type"}
   }
@@ -166,6 +187,58 @@ defmodule AshR2RML.Error do
       hint: Map.get(evidence, :hint),
       details: Map.merge(evidence, %{detail: detail, subject: subject})
     )
+  end
+
+  @doc "Converts a `%GraphlawEx.Refusal{}` into a Splode `%AshR2RML.Error{}`."
+  @spec from_graphlaw(GraphlawEx.Refusal.t()) :: t()
+  def from_graphlaw(%GraphlawEx.Refusal{} = refusal) do
+    AshR2RML.Graphlaw.translate_refusal(refusal)
+  end
+
+  @doc """
+  Total conversion of any GraphlawEx failure term (`GraphlawEx.Refusal`,
+  `GraphlawEx.Capability.Refusal`, `GraphlawEx.Error`, or anything `GraphlawEx.Error.wrap/1`
+  accepts) into an `%AshR2RML.Error{}`. Already-translated errors pass through.
+  """
+  @spec from_graphlaw_term(term()) :: t()
+  def from_graphlaw_term(term), do: AshR2RML.Graphlaw.translate(term)
+
+  @blocked_codes [
+    :REFUSED_QUERY_TIMEOUT,
+    :REFUSED_RESULT_LIMIT_EXCEEDED,
+    :REFUSED_TRIPLE_LIMIT_EXCEEDED,
+    :REFUSED_MEMORY_LIMIT_EXCEEDED,
+    :REFUSED_RESOURCE_BOUND,
+    :REFUSED_WASM_TRAP,
+    :REFUSED_WORKER_CRASHED
+  ]
+  @graphlaw_classes [:blocked_resource, :refused_structure, :refused_identity, :unsupported]
+
+  @doc """
+  The GraphLaw taxonomy class (`:blocked_resource | :refused_structure | :refused_identity |
+  :unsupported`) of an error. Total: translated errors carry it in `details.graphlaw_class`;
+  native errors derive it from their Splode class (`:forbidden` -> `:refused_identity`,
+  `:unknown` -> `:unsupported`, `:invalid` -> `:refused_structure`), with bound/limit and
+  timeout codes classed `:blocked_resource`.
+
+      iex> AshR2RML.Error.graphlaw_class(AshR2RML.Error.new(:REFUSED_QUERY_TIMEOUT))
+      :blocked_resource
+      iex> AshR2RML.Error.graphlaw_class(AshR2RML.Error.new(:REFUSED_UNAUTHORIZED))
+      :refused_identity
+      iex> AshR2RML.Error.graphlaw_class(AshR2RML.Error.new(:REFUSED_INVALID_INPUT))
+      :refused_structure
+  """
+  @spec graphlaw_class(t() | atom()) :: :blocked_resource | :refused_structure | :refused_identity | :unsupported
+  def graphlaw_class(%__MODULE__{details: %{graphlaw_class: c}}) when c in @graphlaw_classes, do: c
+  def graphlaw_class(%__MODULE__{code: code}), do: graphlaw_class(code)
+
+  def graphlaw_class(code) when is_atom(code) do
+    cond do
+      code in @blocked_codes -> :blocked_resource
+      Refusal.class_for(code) == :forbidden -> :refused_identity
+      Refusal.class_for(code) == :unknown -> :unsupported
+      true -> :refused_structure
+    end
   end
 
   @impl Exception

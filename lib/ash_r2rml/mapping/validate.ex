@@ -67,6 +67,79 @@ defmodule AshR2RML.Mapping.Validate do
     to_result(refusals)
   end
 
+  @doc """
+  Validates rendered mapping data (Turtle/N-Triples text) against a SHACL shapes graph (Turtle)
+  through the typed `"shacl"` op of `AshR2RML.Graphlaw.run/3`.
+
+  Returns `:ok` when the data conforms, else `{:error, refusals}`: one
+  `:REFUSED_INVALID_TERM_MAP` per SHACL violation (evidence carries focus/path/shape/message),
+  or a single refusal translated from the engine refusal (authority, limits, host failures).
+  Extra `opts` (e.g. a signed lease, `:timeout_ms`) go to `AshR2RML.Graphlaw.run/3`.
+  """
+  @spec shacl(String.t(), String.t(), keyword()) :: :ok | {:error, [Refusal.t(), ...]}
+  def shacl(data, shapes, opts \\ []) when is_binary(data) and is_binary(shapes) do
+    "shacl"
+    |> AshR2RML.Graphlaw.run(%{"data" => %{"text" => data}, "shapes" => shapes}, opts)
+    |> shacl_result()
+  end
+
+  @doc """
+  Validates rendered mapping data against a ShEx schema and shape map through the typed
+  `"shex"` op. Same result contract as `shacl/3`.
+  """
+  @spec shex(String.t(), String.t(), String.t(), keyword()) :: :ok | {:error, [Refusal.t(), ...]}
+  def shex(data, schema, shape_map, opts \\ [])
+      when is_binary(data) and is_binary(schema) and is_binary(shape_map) do
+    "shex"
+    |> AshR2RML.Graphlaw.run(%{"data" => %{"text" => data}, "schema" => schema, "map" => shape_map}, opts)
+    |> shacl_result()
+  end
+
+  defp shacl_result({:ok, %{conforms: true}}), do: :ok
+  defp shacl_result({:ok, %{conforms: nil, raw: %{"conforms" => true}}}), do: :ok
+
+  defp shacl_result({:ok, %{results: results}}) when is_list(results) and results != [] do
+    {:error, Enum.map(results, &violation/1)}
+  end
+
+  defp shacl_result({:ok, other}) do
+    {:error,
+     [
+       Refusal.new(
+         :REFUSED_INVALID_TERM_MAP,
+         :shape_validation,
+         "shape validation did not conform",
+         %{result: inspect(other)}
+       )
+     ]}
+  end
+
+  defp shacl_result({:error, error}) do
+    {:error,
+     [
+       Refusal.new(
+         graphlaw_code(error),
+         :shape_validation,
+         Exception.message(error),
+         %{graphlaw_error: error}
+       )
+     ]}
+  end
+
+  defp violation(result) do
+    get = fn key -> if is_map(result), do: Map.get(result, key) || Map.get(result, to_string(key)) end
+
+    Refusal.new(
+      :REFUSED_INVALID_TERM_MAP,
+      get.(:focus) || :shape_validation,
+      get.(:message) || "SHACL/ShEx violation",
+      %{path: get.(:path), shape: get.(:shape), component: get.(:component), severity: get.(:severity)}
+    )
+  end
+
+  defp graphlaw_code(%{code: code}) when is_atom(code) and not is_nil(code), do: code
+  defp graphlaw_code(_), do: :REFUSED_INVALID_INPUT
+
   @doc false
   @spec absolute_iri?(term()) :: boolean()
   defdelegate absolute_iri?(value), to: Shared

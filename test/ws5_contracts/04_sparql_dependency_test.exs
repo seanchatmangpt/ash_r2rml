@@ -1,17 +1,35 @@
 defmodule AshR2RML.WS5.SPARQLDependencyTest do
   use ExUnit.Case, async: true
 
-  test "SPARQL is resolved and executes a real query over a real graph" do
+  @root Path.expand("../..", __DIR__)
+
+  test "the SPARQL libraries are absent from mix.exs deps and from the started applications" do
+    mix_exs = File.read!(Path.join(@root, "mix.exs"))
+    refute mix_exs =~ ~r/\{:sparql(_client)?\s*,/
+
     {:ok, applications} = :application.get_key(:ash_r2rml, :applications)
-    assert :sparql in applications
+    refute :sparql in applications
+    refute :sparql_client in applications
+  end
 
-    s = RDF.iri("http://schema.org/Person")
-    p = RDF.iri("http://schema.org/name")
-    graph = RDF.Graph.new([{s, p, RDF.literal("Ada")}])
+  test "lib/ does not reference the SPARQL library modules" do
+    offenders =
+      @root
+      |> Path.join("lib/**/*.ex")
+      |> Path.wildcard()
+      |> Enum.filter(fn path ->
+        File.read!(path) =~ ~r/(?<![A-Za-z0-9_.])SPARQL\.(execute_query|Query\.Result|Algebra|Client)\b/
+      end)
 
-    assert %SPARQL.Query.Result{results: [row]} =
-             SPARQL.execute_query(graph, "SELECT ?n WHERE { ?s <http://schema.org/name> ?n }")
+    assert offenders == []
+  end
 
-    assert to_string(RDF.Literal.value(row["n"])) == "Ada"
+  test "SPARQL executes on the GraphLaw engine over real quads" do
+    quads = [{{:iri, "https://schema.org/a"}, {:iri, "https://schema.org/name"}, {:literal, "Ada"}, nil}]
+
+    assert {:ok, observation} =
+             AshR2RML.SPARQL.Local.query(quads, "SELECT ?n WHERE { ?s <https://schema.org/name> ?n }")
+
+    assert observation.strategy == :graphlaw
   end
 end

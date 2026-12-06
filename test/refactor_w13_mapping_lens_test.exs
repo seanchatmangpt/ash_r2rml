@@ -10,7 +10,7 @@ defmodule AshR2RML.RefactorW13MappingLensTest do
 
   test "unknown changeset option keys are refused, not silently dropped" do
     assert {:error, %Refusal{code: :REFUSED_CHANGESET_CONFLICT, evidence: %{unknown_keys: [":ad"]}}} =
-             Changeset.new(ad: RDF.Graph.new())
+             Changeset.new(ad: MapSet.new())
 
     assert {:error, %Refusal{code: :REFUSED_CHANGESET_CONFLICT}} = Changeset.new(%{bogus: nil})
   end

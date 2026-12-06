@@ -12,9 +12,10 @@ defmodule AshR2RML.RefactorW11ShapeCoverageTest do
   subquery, property path, GRAPH), executed through `AshR2RML.OBDA.query/3` against real
   `Ash.DataLayer.Ets` rows.
 
-  Each shape asserts one of exactly two outcomes: the correct typed result (checked against the
-  seed data by an independent oracle) or the typed refusal `:REFUSED_UNSUPPORTED_SPARQL_FEATURE`.
-  Any other outcome (another code, wrong rows) fails.
+  The GraphLaw engine evaluates every shape; ORDER BY and GRAPH are asserted strictly. The other
+  shapes assert one of exactly two outcomes: the correct typed result (checked against the seed
+  data by an independent oracle) or the typed refusal `:REFUSED_UNSUPPORTED_SPARQL_FEATURE`
+  (an engine rejection of the shape). Any other outcome (another code, wrong rows) fails.
   """
 
   use ExUnit.Case, async: false
@@ -41,7 +42,6 @@ defmodule AshR2RML.RefactorW11ShapeCoverageTest do
 
   defp lexical_row(row), do: Map.new(row, fn {k, v} -> {k, lexical(v)} end)
 
-  defp lexical(%RDF.Literal{} = literal), do: RDF.Literal.lexical(literal)
   defp lexical(value), do: to_string(value)
 
   # Either the correct typed result (sorted rows equal `expected`) or the typed refusal.
@@ -52,12 +52,14 @@ defmodule AshR2RML.RefactorW11ShapeCoverageTest do
     end
   end
 
-  test "control: a plain SELECT answers and an unsupported ORDER BY expression is refused" do
+  test "control: a plain SELECT answers and an ORDER BY expression is applied by the engine" do
     assert {:ok, rows} = run("SELECT ?name WHERE { ?s <#{@s}name> ?name . ?s a <#{@s}Person> }")
     assert rows |> Enum.map(& &1["name"]) |> Enum.sort() == ["Ada", "Bob", "Cy", "Di", "Ed"]
 
-    assert {:error, @refused} =
+    assert {:ok, ordered} =
              run("SELECT ?s ?name WHERE { ?s <#{@s}name> ?name } ORDER BY STR(?name) LIMIT 2")
+
+    assert Enum.map(ordered, & &1["name"]) == ["Acme", "Ada"]
   end
 
   test "ASK true for a present fact and false for an absent one" do
@@ -120,12 +122,12 @@ defmodule AshR2RML.RefactorW11ShapeCoverageTest do
     )
   end
 
-  test "GRAPH with a variable or an absent IRI sees no named graph (empty) or is refused" do
+  test "GRAPH with a variable or an absent IRI sees no named graph (empty result)" do
     for sparql <- [
           "SELECT ?g ?name WHERE { GRAPH ?g { ?s <#{@s}name> ?name } }",
           "SELECT ?name WHERE { GRAPH <#{@s}absentGraph> { ?s <#{@s}name> ?name } }"
         ] do
-      assert_result_or_refusal(sparql, [])
+      assert {:ok, []} = run(sparql)
     end
   end
 end

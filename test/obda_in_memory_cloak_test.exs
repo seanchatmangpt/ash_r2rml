@@ -141,14 +141,14 @@ defmodule AshR2RML.OBDA.InMemoryCloakTest do
 
     assert {:ok, graph} = InMemory.materialize(SecretRecord, mapping(), domain: Domain)
 
-    subject = RDF.iri("urn:uuid:#{record.id}")
-    name_predicate = RDF.iri("https://schema.org/name")
-    secret_predicate = RDF.iri("https://schema.org/description")
+    subject = "urn:uuid:#{record.id}"
+    name_predicate = "https://schema.org/name"
+    secret_predicate = "https://schema.org/description"
 
-    assert RDF.Graph.include?(graph, {subject, name_predicate, RDF.literal("Cloaked Record")})
+    assert MapSet.member?(graph, {subject, name_predicate, {:literal, "Cloaked Record"}})
 
-    refute Enum.any?(RDF.Graph.triples(graph), fn {_subject, predicate, object} ->
-             predicate == secret_predicate or to_string(object) == secret
+    refute Enum.any?(graph, fn {_subject, predicate, object} ->
+             predicate == secret_predicate or inspect(object) =~ secret
            end)
 
     assert {:ok, observation} =
@@ -171,6 +171,6 @@ defmodule AshR2RML.OBDA.InMemoryCloakTest do
                domain: Domain
              )
 
-    assert Enum.map(control.rows, &to_string(&1["name"])) == ["Cloaked Record"]
+    assert Enum.map(control.rows, & &1["name"]) == ["Cloaked Record"]
   end
 end

@@ -5,16 +5,21 @@
 defmodule AshR2RML.RefactorW10SparqlLensTest do
   use ExUnit.Case, async: true
 
-  alias AshR2RML.OBDA.InMemory.GraphQuery
+  alias AshR2RML.SPARQL.Local
+
+  @quads [
+    {{:iri, "https://schema.org/s1"}, {:iri, "https://schema.org/name"}, {:literal, "one"}, {:iri, "urn:uuid:g"}}
+  ]
 
   test "unbalanced GRAPH group is a typed refusal, not a crash" do
-    sparql = "SELECT * WHERE { GRAPH <http://schema.org/g> { ?s ?p ?o "
-    assert {:error, message, _evidence} = GraphQuery.plan(sparql)
-    assert message =~ "unbalanced"
+    sparql = "SELECT * WHERE { GRAPH <https://schema.org/g> { ?s ?p ?o "
+    assert {:error, error} = Local.query(@quads, sparql)
+    assert error.code == :REFUSED_UNSUPPORTED_SPARQL_FEATURE
   end
 
-  test "balanced GRAPH query still plans" do
-    sparql = "SELECT * WHERE { GRAPH <http://schema.org/g> { ?s ?p ?o } }"
-    assert {:ok, %{kind: :iri}} = GraphQuery.plan(sparql)
+  test "balanced GRAPH query executes" do
+    sparql = "SELECT * WHERE { GRAPH <urn:uuid:g> { ?s ?p ?o } }"
+    assert {:ok, observation} = Local.query(@quads, sparql)
+    assert length(observation.rows) == 1
   end
 end

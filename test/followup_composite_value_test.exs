@@ -78,9 +78,9 @@ defmodule AshR2RML.FollowupCompositeValueTest do
     end
   end
 
-  @base "http://schema.org/"
-  @member_of "http://schema.org/memberOf"
-  @name "http://schema.org/name"
+  @base "https://schema.org/"
+  @member_of "https://schema.org/memberOf"
+  @name "https://schema.org/name"
 
   defp mapping(resource, template, class, poms, refs) do
     %Resource{
@@ -122,7 +122,7 @@ defmodule AshR2RML.FollowupCompositeValueTest do
   end
 
   defp member_of_triples(graph) do
-    graph |> RDF.Graph.triples() |> Enum.filter(fn {_s, p, _o} -> p == RDF.iri(@member_of) end)
+    graph |> Enum.filter(fn {_s, p, _o} -> p == @member_of end)
   end
 
   test "map-valued join child under a template parent drops the reference, no raise" do
@@ -132,22 +132,22 @@ defmodule AshR2RML.FollowupCompositeValueTest do
 
     specs = [{Child, child_mapping()}, {Parent, parent_mapping()}]
 
-    assert {:ok, %RDF.Graph{} = graph} = InMemory.materialize_many(specs, domain: Dom)
+    assert {:ok, %MapSet{} = graph} = InMemory.materialize_many(specs, domain: Dom)
     assert member_of_triples(graph) == []
 
-    subjects = graph |> RDF.Graph.subjects() |> MapSet.new(&to_string/1)
+    subjects = MapSet.new(graph, fn {s, _p, _o} -> s end)
     assert MapSet.member?(subjects, @base <> "child-c1")
     assert MapSet.member?(subjects, @base <> "parent-a")
   end
 
   test "map-valued join child under a column parent drops the reference, no raise" do
-    create!(Parent, %{code: "http://schema.org/parent-a", name: "A"})
+    create!(Parent, %{code: "https://schema.org/parent-a", name: "A"})
     create!(Child, %{sid: "c1", ref: %{"k" => "v"}})
 
     column = %SubjectMap{strategy: :column, value: "code"}
     specs = [{Child, child_mapping()}, {Parent, parent_mapping(column)}]
 
-    assert {:ok, %RDF.Graph{} = graph} = InMemory.materialize_many(specs, domain: Dom)
+    assert {:ok, %MapSet{} = graph} = InMemory.materialize_many(specs, domain: Dom)
     assert member_of_triples(graph) == []
   end
 end

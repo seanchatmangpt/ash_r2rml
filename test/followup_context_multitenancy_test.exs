@@ -8,7 +8,8 @@ defmodule AshR2RML.FollowupContextMultitenancyTest do
   subject template built only from the primary key is not a globally unique identity and is
   refused at compile time. Asserted through `Introspection` and `Mapping.validate/1` over
   real resources, never by evaluating a module that would emit Spark warnings.
-  Lane B5 implements the hardening; the refusal assertions fail until it lands.
+  The hardening is landed: `lib/ash_r2rml/introspection.ex` (`Introspection.identities/1`)
+  refuses `:context` multitenancy by keeping only `all_tenants?: true` identities.
   """
 
   use ExUnit.Case, async: true

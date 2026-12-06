@@ -4,8 +4,9 @@
 
 defmodule AshR2RML.PushdownAndTripleClampTest do
   @moduledoc """
-  `stats.rows_read` is the observable for pushdown: point lookups read one row, filters, sort and
-  limit narrow the read, and a wide resource (30 predicates x 5000 rows) under `max_triples`
+  `stats.rows_read` (distinct subjects materialized) is the observable for the constant-subject
+  point lookup, which reads one row; filter, sort and limit run in the GraphLaw engine over the
+  whole materialized table. A wide resource (30 predicates x 5000 rows) under `max_triples`
   25_000 is refused with `REFUSED_TRIPLE_LIMIT_EXCEEDED` before the rows are all read.
   Real `Ash.DataLayer.Ets`; no sleeps, the refusal latency is bounded by a monotonic deadline.
   """
@@ -163,8 +164,7 @@ defmodule AshR2RML.PushdownAndTripleClampTest do
     AshR2RML.OBDA.query([{Narrow, narrow_mapping()}], sparql, opts ++ extra)
   end
 
-  defp val(%RDF.Literal{} = literal), do: RDF.Literal.value(literal)
-  defp val(%{value: value}), do: value
+  # Result cells are native values (lexical strings here).
   defp val(value), do: value
 
   describe "point lookup" do
@@ -172,14 +172,16 @@ defmodule AshR2RML.PushdownAndTripleClampTest do
       target = @ex <> "narrow-c" <> pad(123, 3)
       sparql = "SELECT ?name WHERE { <#{target}> <#{@s}name> ?name }"
 
-      assert {:ok, result} = narrow_query(sparql, subject_iri: target)
+      assert {:ok, result} = narrow_query(sparql)
       assert Enum.map(result.bindings, &val(&1["name"])) == ["n123"]
       assert result.stats.rows_read == 1
     end
   end
 
-  describe "filter, sort and limit push down" do
-    test "range FILTER + ORDER BY + LIMIT reads limit + 1 rows, not the table" do
+  # Filter, sort and limit are executed by the GraphLaw engine over the materialized quads; only the
+  # constant-subject key lookup narrows the Ash read. rows_read counts distinct subjects materialized.
+  describe "filter, sort and limit are applied by the engine" do
+    test "range FILTER + ORDER BY + LIMIT returns the engine-ordered slice" do
       sparql = """
       SELECT ?name ?rank WHERE { ?e <#{@s}name> ?name ; <#{@s}rank> ?rank .
         FILTER(?rank >= "r050") } ORDER BY ?rank LIMIT 5
@@ -189,30 +191,29 @@ defmodule AshR2RML.PushdownAndTripleClampTest do
 
       expected = for i <- 50..54, do: "r" <> pad(i, 3)
       assert Enum.map(result.bindings, &val(&1["rank"])) == expected
-      assert result.stats.rows_read < @narrow_rows
-      assert result.stats.rows_read == 6
+      assert result.stats.rows_read == @narrow_rows
     end
 
-    test "a selective FILTER with ORDER BY reads only the matching rows" do
+    test "a selective FILTER with ORDER BY returns only the matching rows" do
       sparql = """
       SELECT ?rank WHERE { ?e <#{@s}name> ?name ; <#{@s}rank> ?rank .
         FILTER(?rank >= "r190") } ORDER BY ?rank
       """
 
       assert {:ok, result} = narrow_query(sparql)
-      assert length(result.bindings) == 10
-      assert result.stats.rows_read == 10
+      assert Enum.map(result.bindings, &val(&1["rank"])) == for(i <- 190..199, do: "r" <> pad(i, 3))
+      assert result.stats.rows_read == @narrow_rows
     end
 
-    test "OFFSET + LIMIT over ORDER BY reads offset + limit + 1 rows" do
+    test "OFFSET + LIMIT over ORDER BY returns the engine-applied window" do
       sparql = "SELECT ?name WHERE { ?e <#{@s}name> ?name ; <#{@s}rank> ?r } ORDER BY ?name LIMIT 3 OFFSET 4"
 
       assert {:ok, result} = narrow_query(sparql)
       assert Enum.map(result.bindings, &val(&1["name"])) == ["n004", "n005", "n006"]
-      assert result.stats.rows_read == 8
+      assert result.stats.rows_read == @narrow_rows
     end
 
-    test "pushdown: false reads every row and returns the same bindings" do
+    test "the :pushdown option is accepted and ignored: identical bindings and stats" do
       sparql = "SELECT ?name WHERE { ?e <#{@s}name> ?name ; <#{@s}rank> ?r } ORDER BY ?name LIMIT 3 OFFSET 4"
 
       assert {:ok, pushed} = narrow_query(sparql)
@@ -220,6 +221,7 @@ defmodule AshR2RML.PushdownAndTripleClampTest do
 
       assert pushed.bindings == full.bindings
       assert full.stats.rows_read == @narrow_rows
+      assert pushed.stats.rows_read == full.stats.rows_read
     end
   end
 

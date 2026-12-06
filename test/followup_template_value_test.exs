@@ -88,7 +88,7 @@ defmodule AshR2RML.FollowupTemplateValueTest do
     :ok
   end
 
-  defp triple_count(graph), do: graph |> RDF.Graph.triples() |> length()
+  defp triple_count(graph), do: MapSet.size(graph)
 
   test "subject template over a value without String.Chars skips the row" do
     subject = %SubjectMap{strategy: :template, value: "http://schema.org/item/{meta}", term_type: :iri}
@@ -109,7 +109,7 @@ defmodule AshR2RML.FollowupTemplateValueTest do
     assert {:ok, dataset} =
              InMemory.materialize_dataset([{Item, mapping(subject, [graph_map])}], domain: Domain)
 
-    assert RDF.Dataset.graph_names(dataset) |> Enum.reject(&is_nil/1) == []
+    assert dataset |> Enum.map(fn {_s, _p, _o, g} -> g end) |> Enum.reject(&is_nil/1) == []
   end
 
   test "a String.Chars value still materializes (control)" do

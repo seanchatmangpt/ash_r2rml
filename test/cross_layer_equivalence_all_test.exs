@@ -274,11 +274,10 @@ defmodule AshR2RML.CrossLayerEquivalenceAllTest do
   end
 
   test "typed terms keep datatype and lexical form where string flattening cannot" do
-    integer = RDF.XSD.Integer.new(7)
-    string = RDF.XSD.String.new("7")
-    lang = RDF.LangString.new("7", language: "en")
+    integer = {:literal, "7", {:datatype, @xsd_integer}}
+    string = {:literal, "7"}
+    lang = {:literal, "7", {:lang, "en"}}
 
-    assert to_string(RDF.Literal.lexical(integer)) == to_string(RDF.Literal.lexical(string))
     refute C.typed_term(integer) == C.typed_term(string)
     refute C.typed_term(string) == C.typed_term(lang)
     assert C.typed_term(integer) == {:literal, @xsd_integer, "7", nil}
@@ -436,11 +435,10 @@ defmodule AshR2RML.CrossLayerEquivalenceAllTest do
     shape_reference()
     plain = &Shapes.plain_rows(Xl.ShapeEts, Keyword.fetch!(Shapes.shapes(), &1))
 
-    # LIMIT/OFFSET are applied by the OBDA envelope (obda.ex Modifiers.run), not by raw InMemory.query.
     assert plain.(:order_limit) |> Enum.map(& &1["name"]) |> Enum.sort() == ["Ada", "Bob", "Di"]
 
     # NULL age rows (p2, p5) never match; 29 is filtered out. Row order is the OBDA envelope's job.
-    assert plain.(:filter) |> Enum.map(&String.to_integer(&1["age"])) |> Enum.sort() == [36, 41]
+    assert plain.(:filter) |> Enum.map(&String.to_integer(to_string(&1["age"]))) |> Enum.sort() == [36, 41]
 
     assert plain.(:null_dropped) |> Enum.map(& &1["s"]) |> Enum.sort() == ["urn:uuid:p1", "urn:uuid:p3", "urn:uuid:p4"]
 
@@ -457,7 +455,7 @@ defmodule AshR2RML.CrossLayerEquivalenceAllTest do
     end
   end
 
-  test "OBDA shape reference: LIMIT/OFFSET slice the ordered rows; unsupported tail is a typed refusal" do
+  test "OBDA shape reference: LIMIT/OFFSET slice the ordered rows; ORDER BY an expression is engine-applied" do
     Shapes.reseed!(Xl.ShapeEts)
     observed = Shapes.obda_observe(Xl.ShapeEts)
     name_of = fn {:ok, rows} -> Enum.map(rows, & &1["name"]) end
@@ -465,7 +463,7 @@ defmodule AshR2RML.CrossLayerEquivalenceAllTest do
 
     assert name_of.(observed.order_limit_offset) == native.(["Ada", "Bob"])
     assert name_of.(observed.order_desc_limit) == native.(["Plain Org", "Ed", "Di"])
-    assert observed.unsupported_order_expr == {:error, :REFUSED_UNSUPPORTED_SPARQL_FEATURE}
+    assert name_of.(observed.unsupported_order_expr) == native.(["Acme", "Ada"])
   end
 
   if Code.ensure_loaded?(AshSqlite.DataLayer) do

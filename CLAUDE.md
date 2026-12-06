@@ -56,7 +56,7 @@ mix docs
 mix hex.build
 ```
 
-Elixir `~> 1.17` required. `mix.exs` compiles `test/support` into `lib`/`test` paths only for
+Elixir `~> 1.18` required. `mix.exs` compiles `test/support` into `lib`/`test` paths only for
 `Mix.env() == :test`.
 
 ## Working in this repo

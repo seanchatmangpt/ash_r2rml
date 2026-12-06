@@ -1,8 +1,8 @@
 # obda
 
 `AshR2RML.OBDA.InMemory` answers SPARQL over Ash resources inside the BEAM. It uses zero
-Java and zero JDBC. It reads rows with `Ash.read/2`, builds an `RDF.Graph` from the mapping
-IR, and runs the query with `AshR2RML.SPARQL.Local`. It works with any Ash data layer, since
+Java and zero JDBC. It reads rows with `Ash.read/2`, builds native triples from the mapping
+IR, and runs the query with `AshR2RML.SPARQL.Local`, a wrapper over the GraphLaw engine. It works with any Ash data layer, since
 it adds no data-layer check of its own.
 
 ## API

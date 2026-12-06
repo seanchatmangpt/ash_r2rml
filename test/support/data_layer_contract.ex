@@ -238,12 +238,15 @@ defmodule AshR2RML.DataLayerContract do
   to use when the datatype is the claim.
   """
   @spec typed_term(term()) :: tuple()
-  def typed_term(%RDF.Literal{} = literal) do
-    {:literal, to_string(RDF.Literal.datatype_id(literal)), RDF.Literal.lexical(literal), RDF.Literal.language(literal)}
-  end
+  def typed_term(iri) when is_binary(iri), do: {:iri, iri}
+  def typed_term({:iri, iri}), do: {:iri, iri}
+  def typed_term({:bnode, label}), do: {:bnode, label}
+  def typed_term({:literal, lex}), do: {:literal, "http://www.w3.org/2001/XMLSchema#string", lex, nil}
 
-  def typed_term(%RDF.IRI{} = iri), do: {:iri, to_string(iri)}
-  def typed_term(%RDF.BlankNode{} = bnode), do: {:bnode, to_string(bnode)}
+  def typed_term({:literal, lex, {:lang, lang}}),
+    do: {:literal, "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString", lex, lang}
+
+  def typed_term({:literal, lex, {:datatype, dt}}), do: {:literal, dt, lex, nil}
 
   @doc """
   Materializes `kind` on layer `mod` through `AshR2RML.OBDA.InMemory` and returns the sorted
@@ -255,7 +258,6 @@ defmodule AshR2RML.DataLayerContract do
       InMemory.materialize(resource(mod, kind), mapping(mod, kind), [domain: domain(mod)] ++ opts)
 
     graph
-    |> RDF.Graph.triples()
     |> Enum.map(fn {s, p, o} -> {typed_term(s), typed_term(p), typed_term(o)} end)
     |> Enum.sort()
   end
@@ -269,9 +271,6 @@ defmodule AshR2RML.DataLayerContract do
   stay distinct.
   """
   @spec typed_value(term()) :: tuple()
-  def typed_value(%RDF.Literal{} = term), do: typed_term(term)
-  def typed_value(%RDF.IRI{} = term), do: typed_term(term)
-  def typed_value(%RDF.BlankNode{} = term), do: typed_term(term)
   def typed_value(value), do: {:native, inspect(value)}
 
   @doc "Result rows exactly as emitted (order preserved) with every value in `typed_value/1` form."
@@ -892,7 +891,6 @@ defmodule AshR2RML.DataLayerContract.Shapes do
 
     triples =
       graph
-      |> RDF.Graph.triples()
       |> Enum.map(fn {s, p, o} -> {C.typed_term(s), C.typed_term(p), C.typed_term(o)} end)
       |> Enum.sort()
 

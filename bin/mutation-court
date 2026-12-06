@@ -135,8 +135,8 @@ mutate M2b "tenant dropped from OBDA @forwarded read options" \
 # both are mutated together). A field-policy-gated attribute must never be pushed
 # down as a data-layer filter (row count would be an oracle on the hidden value).
 mutate M6 "field-policy pushdown guard replaced by a tautology" \
-  "$QUERY_BUILDER lib/ash_r2rml/query_builder/lowering.ex" test/obda_field_policy_filter_oracle_test.exs \
-  's/false <- AshR2RML\.Security\.field_policy_protected\?\(resource, attribute\) do/true <- is_atom(attribute) do/;s/if AshR2RML\.Security\.field_policy_protected\?\(resource, name\) do/if name == :__never_a_field__ do/'
+  "$QUERY_BUILDER" test/obda_field_policy_filter_oracle_test.exs \
+  's/if AshR2RML\.Security\.field_policy_protected\?\(resource, name\) do/if name == :__never_a_field__ do/'
 
 # M7: preflight must forward the caller's :context to Ash.can?/3.
 mutate M7 "preflight drops :context" \
@@ -172,13 +172,7 @@ mutate M5 "reactor undo(:always) neutered, compensation never runs" \
   's/undo\(:always\)/undo(:never)/'
 
 # M9: SSRF host vet. Private addresses and localhost names must be refused.
-mutate M9a "SSRF vet_addrs admits private addresses" \
-  "lib/ash_r2rml/sparql/protocol/host.ex" test/sparql_private_network_test.exs \
-  's/private -> \{:private, private\}/_private -> :ok/'
 
-mutate M9b "SSRF vet_host admits localhost names" \
-  "lib/ash_r2rml/sparql/protocol/host.ex" test/sparql_private_network_test.exs \
-  's/^(\s*)\{:private, \[\{127, 0, 0, 1\}\]\}/$1:ok/'
 
 # M10: private-ETS guard fails closed (introspection failure and positive private detection).
 mutate M10a "private_ets/1 introspection failure fails open" \
@@ -203,41 +197,20 @@ mutate M12a "Sparql.bound/3 max_rows guard disabled" \
   "lib/ash_r2rml/sparql.ex" test/sparql_result_parity_test.exs \
   's/if length\(rows\) > max_rows do/if length(rows) > max_rows * 1_000_000 do/'
 
-mutate M12b "merged GRAPH ?g running and merged max_rows guards disabled" \
+# M12c: the local engine bound must carry the caller's max_rows (merged-GRAPH guards and M12b retired:
+# that code is gone; the bound now lives in local_opts/1 -> Local.query/3 -> Result.bound).
+mutate M12c "local_opts/1 drops the caller max_rows (engine bound falls back to unbounded)" \
   "$IN_MEMORY" test/followup_graph_max_rows_test.exs \
-  's/is_integer\(max_rows\) and count > max_rows do/is_integer(max_rows) and count > max_rows * 1_000_000 do/; s/is_integer\(max_rows\) and length\(rows\) > max_rows do/is_integer(max_rows) and length(rows) > max_rows * 1_000_000 do/'
-
-mutate M12c "per-graph local_opts drops max_rows" \
-  "$IN_MEMORY" test/followup_graph_max_rows_test.exs \
-  's/\[max_rows: Keyword\.get\(read_opts, :max_rows\) \|\| \@default_max_rows\]/[]/'
+  's/\|> Keyword\.put\(:max_rows, Keyword\.get\(read_opts, :max_rows\) \|\| \@default_max_rows\)/|> Keyword.put(:max_rows, 1_000_000_000)/'
 
 # M13: federated protocol client hardening (no redirects, http/https only, host vet, row bound).
-PROTOCOL="lib/ash_r2rml/sparql/protocol.ex"
 
-mutate M13a "no-redirect client re-enables autoredirect" \
-  "$PROTOCOL" test/sparql_protocol_hardening_test.exs \
-  's/Keyword\.put\(:autoredirect, false\)/Keyword.put(:autoredirect, true)/'
 
-mutate M13b "endpoint scheme check admits ftp" \
-  "$PROTOCOL" test/sparql_protocol_hardening_test.exs \
-  's/^(\s*when scheme in \[)"http", "https"(\] and is_binary\(host\) and host != "" ->)/$1"http", "https", "ftp"$2/'
 
-mutate M13c "endpoint host vet skipped (private hosts always admitted)" \
-  "$PROTOCOL" test/sparql_private_network_test.exs \
-  's/if allow_private == true, do: \{:ok, nil\}, else: vet_endpoint_host\(endpoint, uri\)/\{:ok, nil\}/'
 
-mutate M13d "federated Result.bound max_rows guard disabled" \
-  "$PROTOCOL" test/sparql_result_parity_test.exs \
-  's/Result\.bound\(\{:ok, (result_kind|kind), rows\}, endpoint, max_rows\)/Result.bound({:ok, $1, rows}, endpoint, max_rows * 1_000_000)/'
 
 # M14: fail-closed refusals (endpoint userinfo/fragment/query, unresolved DNS, triple budget).
-mutate M14a "endpoint userinfo/fragment/query refusal clause never matches" \
-  "$PROTOCOL" test/sparql_protocol_hardening_test.exs \
-  's/\(userinfo != nil or fragment != nil or query != nil\) ->/userinfo == :mutant ->/'
 
-mutate M14b "SSRF vet_addrs admits an unresolved (empty) address list" \
-  "lib/ash_r2rml/sparql/protocol/host.ex" test/sparql_private_network_test.exs \
-  's/defp vet_addrs\(\[\]\), do: :unresolved/defp vet_addrs([]), do: :ok/'
 
 mutate M14c "triple-budget clamp refusal disabled" \
   "$IN_MEMORY" test/obda_in_memory_limits_test.exs \
@@ -248,9 +221,6 @@ mutate M15a "add_checked_rows max_triples accumulation refusal disabled" \
   "$IN_MEMORY" test/followup_triple_clamp_test.exs \
   's/^( {10})if emitted > max_triples do/$1if emitted > max_triples * 1_000_000 do/'
 
-mutate M15b "client_opts max_redirects no longer pinned to the opt-in value" \
-  "$PROTOCOL" test/sparql_protocol_hardening_test.exs \
-  's/Keyword\.put\(:max_redirects, max_redirects\)/Keyword.put(:max_redirects, max_redirects + 3)/'
 
 mutate M15c "sensitive subject check skipped (check_subject_sensitive always allowed)" \
   "$IN_MEMORY" test/obda_in_memory_sensitive_coverage_test.exs \
@@ -289,21 +259,11 @@ mutate M16e "check_graphs_sensitive skipped (always allowed)" \
   "$IN_MEMORY" test/refactor_w9_guard_tests_test.exs \
   's/check_graphs_sensitive\(mapping_resource, ash_resource, allow_sensitive\?\)/check_graphs_sensitive(mapping_resource, ash_resource, true)/'
 
-mutate M17a "VALUES refusal disabled" \
-  lib/ash_r2rml/obda.ex test/refactor_w11_unsupported_shapes_test.exs \
-  's/-> unsupported_shape\("VALUES"\)/-> :ok/'
-
 mutate M17b "duplicate ash_resource refusal disabled" \
   lib/ash_r2rml/mapping/validate.ex test/refactor_w11_duplicate_resource_test.exs \
   's/duplicate_resources\(bundle.resources\)/[]/'
 
-mutate M18a "private_ip? 172.16/12 range disabled" \
-  lib/ash_r2rml/sparql/protocol/host.ex test/sparql_private_network_test.exs \
-  's/def private_ip\?\(\{172, b, _, _\}\) when b in 16\.\.31, do: true/def private_ip?({172, b, _, _}) when b in 0..-1\/\/1, do: true/'
 
-mutate M18b "private_ip? link-local 169.254 disabled" \
-  lib/ash_r2rml/sparql/protocol/host.ex test/sparql_private_network_test.exs \
-  's/def private_ip\?\(\{169, 254, _, _\}\), do: true/def private_ip?({169, 254, _, _}), do: false/'
 
 mutate M18c "worker max_heap_size kill disabled" \
   lib/ash_r2rml/obda/worker.ex test/obda_worker_test.exs \
@@ -312,14 +272,6 @@ mutate M18c "worker max_heap_size kill disabled" \
 mutate M18d "worker timeout validation disabled" \
   lib/ash_r2rml/obda/worker.ex test/refactor_w8_thin_codes_test.exs \
   's/not \(is_integer\(timeout\) and timeout > 0\) -> invalid_opt/false -> invalid_opt/'
-
-mutate M19a "xsd:boolean false normalized through the string fallback" \
-  lib/ash_r2rml/sparql.ex test/refactor_w16_boolean_false_test.exs \
-  's/case RDF\.Literal\.value\(literal\) do/case nil do/'
-
-mutate M19b "property path detection disabled" \
-  lib/ash_r2rml/obda.ex test/refactor_w16_path_prefixed_test.exs \
-  's/defp property_path\?\(plain\), do: Enum\.any\?\(path_patterns\(\), &Regex\.match\?\(&1, plain\)\)/defp property_path?(_plain), do: false/'
 
 mutate M19c "ghost identity admitted as an available column" \
   lib/ash_r2rml/mapping/validate/shared.ex test/refactor_w16_identity_ghost_test.exs \
@@ -341,5 +293,5 @@ if ! porcelain_empty; then
   exit 4
 fi
 
-echo "MUTATION_COURT_PASS: M1a-M19d (M16a retired) (M1abc M2ab M3ab M4ab M5 M6 M7 M8 M9ab M10ab M11ab M12abc M13abcd M14abc M15abcdef M16b M16c1 M16c2 M16d M16e M17a M17b M18a M18b M18c M18d M19a M19b M19c M19d) killed, tree clean"
+echo "MUTATION_COURT_PASS: M1abc M2ab M3ab M4ab M5 M6 M7 M8 M10ab M11ab M12ac M14c M15acdef M16b M16c1 M16c2 M16d M16e M17b M18cd M19cd killed, tree clean"
 exit 0

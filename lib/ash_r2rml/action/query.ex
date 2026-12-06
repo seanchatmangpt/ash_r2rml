@@ -85,6 +85,10 @@ defmodule AshR2RML.Action.Query do
     with {:ok, source} <- source(opts, input),
          {:ok, result} <- AshR2RML.OBDA.query(source, sparql, query_opts(opts, input, context)) do
       {:ok, Map.take(result, [:bindings, :triples, :kind, :stats, :digest])}
+    else
+      {:error, %GraphlawEx.Refusal{} = refusal} -> {:error, AshR2RML.Graphlaw.translate(refusal)}
+      {:error, %GraphlawEx.Capability.Refusal{} = refusal} -> {:error, AshR2RML.Graphlaw.translate(refusal)}
+      other -> other
     end
   end
 

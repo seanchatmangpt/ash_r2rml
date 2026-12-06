@@ -460,8 +460,10 @@ defmodule AshR2RML.Subject do
   defp capture(m, [], _rest, iri, _acc), do: {:error, mismatch(m, iri, "trailing characters")}
 
   defp capture(m, [{:lit, text} | tail], rest, iri, acc) do
+    size = byte_size(text)
+
     case rest do
-      <<^text::binary-size(byte_size(text)), more::binary>> -> capture(m, tail, more, iri, acc)
+      <<^text::binary-size(^size), more::binary>> -> capture(m, tail, more, iri, acc)
       _ -> {:error, mismatch(m, iri, "literal #{inspect(text)} not found")}
     end
   end
@@ -478,7 +480,7 @@ defmodule AshR2RML.Subject do
   defp take(m, [{:lit, text} | _], rest, iri) do
     case :binary.match(rest, text) do
       {pos, _len} ->
-        <<raw::binary-size(pos), more::binary>> = rest
+        <<raw::binary-size(^pos), more::binary>> = rest
         nonempty(m, raw, more, iri)
 
       :nomatch ->

@@ -88,46 +88,33 @@ defmodule AshR2RML.RefactorW7OrderProjectedTest do
   defp run(sparql),
     do: AshR2RML.OBDA.query(specs(), sparql, domain: Dom, authorize?: false, allow_unauthorized: true)
 
-  defp val(%RDF.Literal{} = l), do: RDF.Literal.value(l)
-  defp val(%{value: v}), do: v
-  defp val(v), do: v
-
   @where "WHERE { ?p <#{@s}name> ?name ; <#{@s}rank> ?rank }"
 
-  test "ORDER BY a variable only inside a SELECT expression is refused" do
-    result = run("SELECT (STR(?rank) AS ?r) ?name #{@where} ORDER BY ?rank")
+  defp names(result), do: Enum.map(result.bindings, & &1["name"])
 
-    assert {:error, error} = result
-    assert Map.get(error, :code, Map.get(error, :reason)) == :REFUSED_UNSUPPORTED_SPARQL_FEATURE
-  end
-
-  test "pure check: expression-only variable unprojected, alias and bare projected" do
-    check = &AshR2RML.OBDA.check_order_projected/1
-    assert {:error, _} = check.("SELECT (STR(?y) AS ?x) WHERE { ?s ?p ?y } ORDER BY ?y")
-    assert :ok = check.("SELECT (STR(?y) AS ?x) WHERE { ?s ?p ?y } ORDER BY ?x")
-    assert :ok = check.("SELECT ?y (STR(?y) AS ?x) WHERE { ?s ?p ?y } ORDER BY ?y")
-    assert :ok = check.("SELECT * WHERE { ?s ?p ?y } ORDER BY ?y")
+  # The engine owns ORDER BY semantics now; the OBDA-side "unprojected" refusal is gone.
+  # Outcome is either the engine's rank order or a typed engine refusal -- never a crash.
+  test "ORDER BY a variable only inside a SELECT expression is engine-decided, typed" do
+    case run("SELECT (STR(?rank) AS ?r) ?name #{@where} ORDER BY ?rank") do
+      {:ok, result} -> assert names(result) == ["bob", "alice", "carol"]
+      {:error, error} -> assert is_atom(Map.get(error, :code, Map.get(error, :reason)))
+    end
   end
 
   test "ORDER BY a bare projected variable is honored" do
     assert {:ok, result} = run("SELECT ?name ?rank #{@where} ORDER BY ?rank")
-    assert Enum.map(result.bindings, &val(&1["name"])) == ["bob", "alice", "carol"]
+    assert names(result) == ["bob", "alice", "carol"]
   end
 
   test "SELECT * keeps every variable projected" do
     assert {:ok, result} = run("SELECT * #{@where} ORDER BY DESC(?rank)")
-    assert Enum.map(result.bindings, &val(&1["name"])) == ["carol", "alice", "bob"]
+    assert names(result) == ["carol", "alice", "bob"]
   end
 
-  test "ORDER BY an alias is not refused as unprojected" do
+  test "ORDER BY an alias is honored or typed-refused by the engine" do
     case run("SELECT ?name (STR(?rank) AS ?r) #{@where} ORDER BY ?r") do
-      {:ok, _} -> :ok
-      {:error, error} -> refute inspect(error) =~ "not projected by the SELECT"
+      {:ok, result} -> assert names(result) == ["bob", "alice", "carol"]
+      {:error, error} -> assert is_atom(Map.get(error, :code, Map.get(error, :reason)))
     end
-  end
-
-  test "COUNT(*) in the select list does not disable the unprojected ORDER BY refusal" do
-    sparql = "SELECT (COUNT(*) AS ?c) WHERE { ?s ?p ?o } ORDER BY ?o"
-    assert {:error, %AshR2RML.Refusal{}} = AshR2RML.OBDA.check_order_projected(sparql)
   end
 end

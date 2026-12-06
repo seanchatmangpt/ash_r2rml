@@ -80,7 +80,7 @@ defmodule AshR2RML.FollowupTripleClampTest do
       for n <- 1..3, do: create!(GraphRow, %{name: "n#{n}", nick: "k#{n}"})
 
       assert {:ok, graph} = InMemory.materialize(GraphRow, graph_mapping(), domain: Domain, max_triples: 2)
-      assert RDF.Data.statement_count(graph) == 0
+      assert MapSet.size(graph) == 0
     end
 
     test "positive control: resolvable graphs emitting more than max_triples are still refused" do
@@ -94,7 +94,7 @@ defmodule AshR2RML.FollowupTripleClampTest do
       create!(GraphRow, %{name: "n1", nick: "k1", graph: "urn:uuid:g1"})
 
       assert {:ok, graph} = InMemory.materialize(GraphRow, graph_mapping(), domain: Domain, max_triples: 2)
-      assert RDF.Data.statement_count(graph) == 2
+      assert MapSet.size(graph) == 2
     end
   end
 
@@ -103,14 +103,15 @@ defmodule AshR2RML.FollowupTripleClampTest do
       for value <- ["not an iri", "has space", "bad>iri"], do: create!(LinkRow, %{homepage: value})
 
       assert {:ok, graph} = InMemory.materialize(LinkRow, iri_mapping(), domain: Domain, max_triples: 1)
-      assert RDF.Data.statement_count(graph) == 0
+      assert MapSet.size(graph) == 0
     end
 
     test "positive control: a well-formed stored IRI is emitted" do
       create!(LinkRow, %{homepage: "https://schema.org/a"})
 
       assert {:ok, graph} = InMemory.materialize(LinkRow, iri_mapping(), domain: Domain, max_triples: 1)
-      assert RDF.Data.statement_count(graph) == 1
+      assert MapSet.size(graph) == 1
+      assert [{_s, @url_pred, {:iri, "https://schema.org/a"}}] = MapSet.to_list(graph)
     end
 
     test "positive control: well-formed IRIs beyond max_triples are refused" do

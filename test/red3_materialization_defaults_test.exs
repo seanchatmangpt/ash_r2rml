@@ -24,10 +24,9 @@ defmodule AshR2RML.Red3MaterializationDefaultsTest do
   defp restore(key, nil), do: Application.delete_env(:ash_r2rml, key)
   defp restore(key, value), do: Application.put_env(:ash_r2rml, key, value)
 
+  # Native triples: {s_iri, p_iri, {:literal, lex}}.
   defp graph(n, literal \\ "v") do
-    Enum.reduce(1..n, RDF.Graph.new(), fn i, g ->
-      RDF.Graph.add(g, {RDF.iri("#{@s}/#{i}"), RDF.iri(@p), RDF.literal("#{literal}#{i}")})
-    end)
+    MapSet.new(1..n, fn i -> {"#{@s}/#{i}", @p, {:literal, "#{literal}#{i}"}} end)
   end
 
   test "default item bound refuses oversized input with no :max given" do
@@ -39,7 +38,7 @@ defmodule AshR2RML.Red3MaterializationDefaultsTest do
     assert {:error, %Refusal{code: :REFUSED_RESOURCE_BOUND}} = Delta.diff(graph(1), graph(4))
     assert {:error, %Refusal{code: :REFUSED_RESOURCE_BOUND}} = Delta.root_digest(graph(4))
 
-    quads = for i <- 1..4, do: {{:iri, "#{@s}/#{i}"}, @p, {:literal, "v"}, nil}
+    quads = for i <- 1..4, do: {{:iri, "#{@s}/#{i}"}, {:iri, @p}, {:literal, "v"}, nil}
     assert {:error, %Refusal{code: :REFUSED_RESOURCE_BOUND}} = NQuads.lines(quads)
   end
 

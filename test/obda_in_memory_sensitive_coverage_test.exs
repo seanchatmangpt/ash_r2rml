@@ -94,15 +94,43 @@ defmodule AshR2RML.OBDA.InMemorySensitiveCoverageTest do
     assert_refused(InMemory.materialize(Person, m, domain: Domain))
   end
 
+  test "sensitive attribute as join parent column is refused (V2611-074)" do
+    ref = %ReferenceObjectMap{
+      relationship: :boss,
+      predicate_iri: "https://schema.org/parent",
+      parent_resource: Person,
+      joins: [%JoinCondition{child: "name", parent: "ssn"}]
+    }
+
+    m = mapping(%SubjectMap{strategy: :template, value: "urn:uuid:{id}"}, [ref])
+
+    assert {:error, %Refusal{code: :REFUSED_SENSITIVE_ATTRIBUTE_MATERIALIZATION} = r} =
+             InMemory.materialize(Person, m, domain: Domain)
+
+    assert r.detail =~ "join parent column"
+  end
+
+  test "non-Ash parent resource does not crash the parent join check" do
+    ref = %ReferenceObjectMap{
+      relationship: :boss,
+      predicate_iri: "https://schema.org/parent",
+      parent_resource: NotAnAshResource,
+      joins: [%JoinCondition{child: "name", parent: "ssn"}]
+    }
+
+    m = mapping(%SubjectMap{strategy: :template, value: "urn:uuid:{id}"}, [ref])
+    assert {:ok, %MapSet{}} = InMemory.materialize(Person, m, domain: Domain)
+  end
+
   test "non-sensitive subject template materializes" do
     m = mapping(%SubjectMap{strategy: :template, value: "urn:uuid:{id}"})
-    assert {:ok, %RDF.Graph{}} = InMemory.materialize(Person, m, domain: Domain)
+    assert {:ok, %MapSet{}} = InMemory.materialize(Person, m, domain: Domain)
   end
 
   test "allow_sensitive: true admits the sensitive subject template" do
     m = mapping(%SubjectMap{strategy: :template, value: "urn:uuid:{ssn}"})
 
     assert {:ok, graph} = InMemory.materialize(Person, m, domain: Domain, allow_sensitive: true)
-    assert %RDF.Graph{} = graph
+    assert %MapSet{} = graph
   end
 end
